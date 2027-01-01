@@ -63,7 +63,7 @@
     nextId: 1,
     workspaceRoot: null,
     collapsedDirs: new Set(),
-    theme: localStorage.getItem('typora-lite-theme') || 'light',
+    theme: localStorage.getItem('td-theme') || 'light',
     focusMode: false,
     autosaveTimer: null,
     externalChanges: [],
@@ -406,7 +406,7 @@
   function renderTitle() {
     const tab = activeTab();
     const title = tab ? (isDirty(tab) ? '● ' : '') + tabTitle(tab) : '未命名';
-    window.api.setTitle(title + ' - Typora Lite');
+    window.api.setTitle(title + ' - TD');
     els.crumb.textContent = title;
   }
 
@@ -710,7 +710,7 @@
   function setTheme(theme) {
     state.theme = theme;
     document.documentElement.dataset.theme = theme;
-    localStorage.setItem('typora-lite-theme', theme);
+    localStorage.setItem('td-theme', theme);
   }
 
   function toggleFocusMode() {
@@ -901,7 +901,7 @@
 
   if (isBrowserPreview) {
     const sample = [
-      '# Typora Lite',
+      '# TD',
       '',
       '这是一个**所见即所得**的 Markdown 编辑器。光标移入当前段落时，语法标记会淡入显示；移出后自动隐藏。',
       '',

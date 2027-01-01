@@ -415,6 +415,32 @@ window.Editor = class Editor {
     };
   }
 
+  /** Document-wide selection offsets (newlines between blocks match getContent()). */
+  globalSelectionBounds() {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || sel.isCollapsed) return null;
+    const range = sel.getRangeAt(0);
+    if (!this.root.contains(range.startContainer) || !this.root.contains(range.endContainer)) return null;
+    const startRange = document.createRange();
+    startRange.selectNodeContents(this.root);
+    startRange.setEnd(range.startContainer, range.startOffset);
+    const endRange = document.createRange();
+    endRange.selectNodeContents(this.root);
+    endRange.setEnd(range.endContainer, range.endOffset);
+    return {
+      start: MD.domToText(startRange.cloneContents()).length,
+      end: MD.domToText(endRange.cloneContents()).length
+    };
+  }
+
+  /** Deletes a non-collapsed selection, including ranges spanning multiple blocks. */
+  deleteSelection() {
+    const bounds = this.globalSelectionBounds();
+    if (!bounds || bounds.start >= bounds.end) return false;
+    this.replaceRange(bounds.start, bounds.end, '', bounds.start);
+    return true;
+  }
+
   /* ---------- Find-result highlighting (text-preserving DOM wrappers) ---------- */
 
   blockSegments(el) {
@@ -622,12 +648,10 @@ window.Editor = class Editor {
       this.mutate('structural', () => this.handleEnter());
       return;
     }
-    if (e.key === 'Backspace') {
-      this.mutate('structural', () => this.handleBackspace(e));
-      return;
-    }
-    if (e.key === 'Delete') {
-      this.mutate('structural', () => this.handleDelete(e));
+    if (e.key === 'Backspace' || e.key === 'Delete') {
+      if (this.deleteSelection()) { e.preventDefault(); return; }
+      if (e.key === 'Backspace') this.mutate('structural', () => this.handleBackspace(e));
+      else this.mutate('structural', () => this.handleDelete(e));
       return;
     }
     if (e.key === 'Tab') {
@@ -842,18 +866,19 @@ window.Editor = class Editor {
     const offset = MD.getCaretOffset(el);
     if (offset > 0) return;
 
-    e.preventDefault();
     const raw = this.readRaw(el, block);
     const prefix = raw.match(/^([ \t]*#{1,6}[ \t]+|[ \t]*>[ \t]?|[ \t]*[-*+][ \t]+|[ \t]*\d+[.)][ \t]+)/);
     if (prefix) {
+      e.preventDefault();
       this.replaceBlock(idx, raw.slice(prefix[1].length));
       MD.setCaretOffset(this.root.children[idx], 0);
       this.updateActiveBlock();
       this.emitChange();
       return;
     }
-    if (idx === 0) return;
+    if (idx === 0) return; // Nothing before the first block: do not swallow the key.
 
+    e.preventDefault();
     const prev = this.blocks[idx - 1];
     const prevRaw = prev.raw;
     if (prevRaw === '' && raw === '') {

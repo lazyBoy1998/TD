@@ -275,7 +275,7 @@ function createWindow() {
     minHeight: 580,
     show: false,
     backgroundColor: '#ffffff',
-    title: 'Typora Lite',
+    title: 'TD',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -424,7 +424,7 @@ function registerIpc() {
     });
     if (result.canceled) return null;
 
-    const tempHtml = path.join(app.getPath('temp'), `typora-lite-print-${Date.now()}.html`);
+    const tempHtml = path.join(app.getPath('temp'), `td-print-${Date.now()}.html`);
     let printWindow = null;
     try {
       await fs.promises.writeFile(tempHtml, buildPrintHtml(html, title), 'utf8');

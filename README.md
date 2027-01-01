@@ -8,6 +8,7 @@
 - 块级单 `contenteditable` 编辑：输入 Markdown 标记后即时渲染为排版效果，光标进入时还原源码。
 - 支持标题（`#`–`######`）、加粗、斜体、删除线、行内代码、围栏代码块、引用、有序/无序列表、分割线、链接与图片。
 - 空格自动转换：`#`+空格、`>`+空格、`-`+空格、`` ``` ``+空格；`Ctrl+点击`链接在浏览器中打开。
+- 删除行为：`Backspace` / `Delete` 对跨块选区执行文档级范围替换；行首退格可剥离 Markdown 前缀或与上一块合并，均纳入撤销栈。
 - 中文 IME 合成期间跳过重渲染，避免输入法被打断；光标按字符偏移保持。
 
 ### GFM 表格
@@ -67,6 +68,33 @@ npm start
 ```
 
 需要 Node.js 与 npm；`npm install` 仅安装 Electron，无编译或打包步骤。直接用浏览器打开 `index.html` 可体验编辑器降级版（示例文档与快捷键可用，原生文件对话框与目录树由 Electron 版提供）。
+
+## 打包
+
+使用 `electron-builder` 生成 Windows 安装程序与免安装便携版；应用为纯 JS、无原生模块，全部资源通过 `loadFile` 从 `__dirname` 加载，可直接封入 asar。
+
+```bash
+npm install -D electron-builder --no-audit --no-fund
+```
+
+`package.json` 中的 `scripts` 与 `build` 已预置：`dist` 为按当前平台打包，`dist:win` 为 Windows 目标（`nsis` + `portable`），`dist:dir` 仅生成免安装目录用于快速验证；`files` 白名单确保 `.git` 与 `node_modules` 不会混入包内，`productName` 为 `TD`，用户数据目录为 `%APPDATA%\TD`（旧版 `typora-lite` 目录的配置不会自动迁移）。
+
+```bash
+npm run dist:win
+```
+
+产物输出至 `release/`：`TD Setup 0.1.0.exe`（NSIS 安装版，可选择安装目录）、`TD 0.1.0.exe`（便携版）与 `win-unpacked/`。
+
+国内网络环境下建议指定镜像，并清除宿主进程可能继承的 `ELECTRON_RUN_AS_NODE`（该变量会使 Electron 工具以 Node 模式运行）：
+
+```bash
+env -u ELECTRON_RUN_AS_NODE \
+  ELECTRON_MIRROR="https://npmmirror.com/mirrors/electron/" \
+  ELECTRON_BUILDER_BINARIES_MIRROR="https://npmmirror.com/mirrors/electron-builder-binaries/" \
+  npm run dist:win
+```
+
+**分发注意**：未签名的 Windows 安装包会触发 SmartScreen 提示，正式分发需配置代码签名证书（`build.win.certificateFile`）或使用 Azure Trusted Signing；macOS / Linux 打包需相应系统与签名/公证条件，本项目目前仅针对 Windows 目标验证。
 
 ## 快捷键
 
