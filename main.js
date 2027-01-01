@@ -508,6 +508,12 @@ function registerIpc() {
     return { ext: 'png', data: image.toPNG().toString('base64'), name: 'clipboard' };
   });
 
+  ipcMain.handle('clipboard:readText', () => clipboard.readText());
+  ipcMain.handle('clipboard:writeText', (_, text) => {
+    clipboard.writeText(String(text == null ? '' : text));
+    return true;
+  });
+
   ipcMain.handle('recent:get', () => recentFiles.slice());
   ipcMain.handle('recent:add', (_, filePath) => addRecent(filePath));
   ipcMain.handle('window:setTitle', (_, title) => {

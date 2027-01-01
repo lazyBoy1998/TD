@@ -14,6 +14,8 @@
       readFile: async () => ({ content: '' }),
       importImage: async () => [],
       readClipboardImage: async () => null,
+      readClipboardText: async () => '',
+      writeClipboardText: async () => true,
       writeFile: async () => ({ mtimeMs: Date.now() }),
       fileExists: async () => false,
       watchFile: async () => null,
@@ -155,6 +157,182 @@
       return true;
     }
   };
+
+  /* ---------- Context menus (editor, tabs, file tree, inputs) ---------- */
+
+  const INPUT_SELECTOR = 'input[type="text"], input:not([type]), textarea';
+
+  function selectedTextOf(el) {
+    if (!el) return '';
+    const start = typeof el.selectionStart === 'number' ? el.selectionStart : 0;
+    const end = typeof el.selectionEnd === 'number' ? el.selectionEnd : 0;
+    return end > start ? String(el.value || '').slice(start, end) : '';
+  }
+
+  async function copyText(text) {
+    if (!text) return false;
+    if (window.api && window.api.writeClipboardText) {
+      return Promise.resolve(window.api.writeClipboardText(text)).then(() => true, () => false);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).then(() => true, () => false);
+    }
+    return false;
+  }
+
+  async function readClipboardText() {
+    if (window.api && window.api.readClipboardText) {
+      return String((await window.api.readClipboardText()) || '');
+    }
+    if (navigator.clipboard && navigator.clipboard.readText) {
+      return String((await navigator.clipboard.readText()) || '');
+    }
+    return '';
+  }
+
+  function insertIntoInput(el, text) {
+    if (!el || !text) return;
+    const start = typeof el.selectionStart === 'number' ? el.selectionStart : String(el.value || '').length;
+    const end = typeof el.selectionEnd === 'number' ? el.selectionEnd : start;
+    const value = String(el.value || '');
+    el.value = value.slice(0, start) + text + value.slice(end);
+    const caret = start + text.length;
+    try { el.setSelectionRange(caret, caret); } catch (_) {}
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  function buildInputContextMenu(el) {
+    const hasSelection = !!selectedTextOf(el);
+    return [
+      { label: '剪切', shortcut: 'Ctrl+X', disabled: !hasSelection, action: () => {
+        const text = selectedTextOf(el);
+        copyText(text).then(() => insertIntoInput(el, ''));
+      } },
+      { label: '复制', shortcut: 'Ctrl+C', disabled: !hasSelection, action: () => copyText(selectedTextOf(el)) },
+      { label: '粘贴', shortcut: 'Ctrl+V', action: () => readClipboardText().then((text) => insertIntoInput(el, text)) },
+      { label: '全选', shortcut: 'Ctrl+A', action: () => { try { el.select(); } catch (_) {} } },
+      { type: 'separator' },
+      { label: '删除', danger: true, disabled: !hasSelection, action: () => insertIntoInput(el, '') }
+    ];
+  }
+
+  function buildTabContextMenu(tab) {
+    const items = [
+      { label: '保存', disabled: !isDirty(tab), action: () => saveTab(tab) },
+      { label: '另存为...', action: () => saveAsTab(tab) }
+    ];
+    if (tab.filePath) {
+      items.push({ label: '在文件管理器中显示', action: () => window.api.reveal(tab.filePath) });
+      items.push({ label: '复制文件路径', action: () => copyText(tab.filePath) });
+    }
+    items.push({ type: 'separator' });
+    items.push({ label: '关闭标签页', action: () => closeTab(tab) });
+    items.push({ label: '关闭其他标签页', disabled: state.tabs.length <= 1, action: () => closeOtherTabs(tab) });
+    items.push({ label: '关闭右侧标签页', disabled: state.tabs.indexOf(tab) >= state.tabs.length - 1, action: () => closeTabsToRight(tab) });
+    return items;
+  }
+
+  async function closeOtherTabs(keep) {
+    for (const tab of state.tabs.slice()) {
+      if (tab !== keep) await closeTab(tab);
+    }
+    activateTab(keep.id);
+  }
+
+  async function closeTabsToRight(anchor) {
+    const startIndex = state.tabs.indexOf(anchor);
+    if (startIndex === -1) return;
+    for (const tab of state.tabs.slice(startIndex + 1)) {
+      await closeTab(tab);
+    }
+    activateTab(anchor.id);
+  }
+
+  function buildFileTreeContextMenu(filePath) {
+    const exists = state.tabs.find(t => t.filePath === filePath);
+    return [
+      { label: '打开', action: () => openFile(filePath) },
+      { label: '在新标签页中打开', disabled: !!exists, action: () => openFile(filePath) },
+      { type: 'separator' },
+      { label: '在文件管理器中显示', action: () => window.api.reveal(filePath) },
+      { label: '复制完整路径', action: () => copyText(filePath) },
+      { type: 'separator' },
+      { label: '关闭该文件标签页', disabled: !exists, action: () => closeTab(exists) }
+    ];
+  }
+
+  function buildLinkContextMenu(linkEl) {
+    const url = linkEl.dataset.url || linkEl.getAttribute('href') || '';
+    return [
+      { label: '打开链接', disabled: !url, action: () => window.api.openExternal(url) },
+      { label: '复制链接地址', disabled: !url, action: () => copyText(url) }
+    ];
+  }
+
+  function handleWindowContextMenu(e) {
+    if (!window.ContextMenu) return;
+    const target = e.target && e.target.closest ? e.target : null;
+    if (!target) return;
+    // Right-clicks on the context menu itself are swallowed by the menu module.
+    if (target.closest('.ctx-menu')) return;
+
+    // The editor manages its own menu (block/code/table aware).
+    if (target.closest('#editor')) return;
+
+    const input = target.closest(INPUT_SELECTOR);
+    if (input) {
+      e.preventDefault();
+      window.ContextMenu.open({ x: e.clientX, y: e.clientY, items: buildInputContextMenu(input) });
+      return;
+    }
+
+    const tabEl = target.closest('.tab');
+    if (tabEl) {
+      const tab = state.tabs.find(t => t.id === Number(tabEl.dataset.id));
+      if (!tab) return;
+      e.preventDefault();
+      window.ContextMenu.open({ x: e.clientX, y: e.clientY, items: buildTabContextMenu(tab) });
+      return;
+    }
+
+    const fileRow = target.closest('.tree-file');
+    if (fileRow && fileRow.dataset.file) {
+      e.preventDefault();
+      window.ContextMenu.open({ x: e.clientX, y: e.clientY, items: buildFileTreeContextMenu(fileRow.dataset.file) });
+      return;
+    }
+
+    const linkEl = target.closest('a.md-link');
+    if (linkEl) {
+      e.preventDefault();
+      window.ContextMenu.open({ x: e.clientX, y: e.clientY, items: buildLinkContextMenu(linkEl) });
+      return;
+    }
+
+    // Anywhere else: a small clipboard menu so text selection in panels stays usable.
+    const hasSelection = !!(window.getSelection && String(window.getSelection()));
+    e.preventDefault();
+    window.ContextMenu.open({
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        { label: '复制', shortcut: 'Ctrl+C', disabled: !hasSelection, action: () => {
+          copyText(String(window.getSelection()));
+        } },
+        { label: '全选', shortcut: 'Ctrl+A', action: () => {
+          const sel = window.getSelection();
+          if (sel && document.body) {
+            const range = document.createRange();
+            range.selectNodeContents(document.body);
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }
+        } }
+      ]
+    });
+  }
+
+  window.addEventListener('contextmenu', handleWindowContextMenu, true);
 
   /* ---------- Path helpers (renderer has no Node path module) ---------- */
 

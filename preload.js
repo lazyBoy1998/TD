@@ -11,6 +11,8 @@ contextBridge.exposeInMainWorld('api', {
   readFile: (filePath) => ipcRenderer.invoke('file:read', filePath),
   importImage: (docPath, payload) => ipcRenderer.invoke('image:import', { docPath, payload }),
   readClipboardImage: () => ipcRenderer.invoke('image:readClipboard'),
+  readClipboardText: () => ipcRenderer.invoke('clipboard:readText'),
+  writeClipboardText: (text) => ipcRenderer.invoke('clipboard:writeText', text),
   writeFile: (filePath, content) => ipcRenderer.invoke('file:write', { filePath, content }),
   fileExists: (filePath) => ipcRenderer.invoke('file:exists', filePath),
   watchFile: (filePath, mtimeMs) => ipcRenderer.invoke('watch:file', { filePath, mtimeMs }),

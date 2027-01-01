@@ -780,6 +780,62 @@ html[data-theme="dark"] .editor mark.find-hit.active { background: rgba(255, 150
   white-space: nowrap;
 }
 
+/* ============================== Context menu ============================== */
+.ctx-menu {
+  position: fixed;
+  min-width: 196px;
+  max-width: 280px;
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  padding: 4px;
+  z-index: 120;
+  user-select: none;
+}
+
+.ctx-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: 5px;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.ctx-item:hover,
+.ctx-item.active { background: var(--bg-soft); color: var(--text); }
+
+.ctx-item.disabled {
+  color: var(--text-muted);
+  opacity: 0.6;
+  cursor: default;
+}
+.ctx-item.disabled:hover,
+.ctx-item.disabled.active { background: transparent; }
+
+.ctx-item.danger { color: #d64545; }
+html[data-theme="dark"] .ctx-item.danger { color: #ff7b7b; }
+.ctx-item.has-sub { position: relative; }
+
+.ctx-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ctx-shortcut { color: var(--text-muted); font-size: 11px; flex-shrink: 0; }
+.ctx-arrow { color: var(--text-muted); font-size: 10px; flex-shrink: 0; }
+.ctx-sep { height: 1px; margin: 4px 6px; background: var(--border); }
+.ctx-label {
+  padding: 5px 10px 3px;
+  color: var(--text-muted);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+
 /* Scrollbars */
 ::-webkit-scrollbar { width: 9px; height: 9px; }
 ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 6px; border: 2px solid transparent; background-clip: padding-box; }

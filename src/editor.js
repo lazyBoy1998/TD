@@ -315,6 +315,440 @@ window.Editor = class Editor {
     return toolbar;
   }
 
+  /** Raw Markdown source of a block element, or '' when the index is invalid. */
+  blockRawAt(index) {
+    const block = this.blocks[index];
+    return block ? block.raw : '';
+  }
+
+  /** Markdown table row/column under the caret; null when the caret is not in a table. */
+  tableCellAtCaret() {
+    const el = this.activeBlockEl();
+    if (!el) return null;
+    const idx = this.blockIndex(el);
+    const block = this.blocks[idx];
+    if (!block || block.type !== 'table') return null;
+    const raw = block.raw;
+    const offset = MD.getCaretOffset(el);
+    const lineStart = raw.lastIndexOf('\n', Math.max(0, offset - 1)) + 1;
+    const lineEnd = raw.indexOf('\n', offset) === -1 ? raw.length : raw.indexOf('\n', offset);
+    const rowIndex = raw.slice(0, lineStart).split('\n').length - 1;
+    const colIndex = raw.slice(lineStart, offset).split('|').length - 1;
+    return { blockIndex: idx, rowIndex, colIndex, raw, lineStart, lineEnd };
+  }
+
+  /** Replaces the source text of one table cell (0-based indices, row 1 = first body row). */
+  setTableCell(rowIndex, colIndex, text) {
+    const el = this.activeBlockEl();
+    if (!el) return false;
+    const idx = this.blockIndex(el);
+    const block = this.blocks[idx];
+    if (!block || block.type !== 'table') return false;
+    const lines = block.raw.split('\n');
+    if (rowIndex < 0 || rowIndex >= lines.length) return false;
+    const tokens = MD.tokenizeTableRow(lines[rowIndex]);
+    let seen = -1;
+    for (const token of tokens) {
+      if (token.mark) continue;
+      if (++seen !== colIndex) continue;
+      token.text = text;
+      break;
+    }
+    if (seen < colIndex) return false;
+    lines[rowIndex] = tokens.map(t => t.text).join('');
+    const nextRaw = lines.join('\n');
+    this.mutate('structural', () => {
+      this.replaceBlock(idx, nextRaw);
+      this.updateActiveBlock();
+      this.emitChange();
+    });
+    return true;
+  }
+
+  /** Moves the caret to the first content character of a block (skips Markdown prefix). */
+  focusBlockAt(index) {
+    const el = this.root.children[index];
+    if (!el) return false;
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    MD.setCaretOffset(el, this.prefixLength(this.blocks[index]));
+    this.updateActiveBlock();
+    return true;
+  }
+
+  /** Moves the caret to the given block-relative offset after scrolling it into view. */
+  focusBlockOffset(index, offset) {
+    const el = this.root.children[index];
+    if (!el) return false;
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    MD.setCaretOffset(el, Math.max(0, offset || 0));
+    this.updateActiveBlock();
+    return true;
+  }
+
+  /* ---------- Block-level transforms (context menu actions) ---------- */
+
+  /** Converts a block to a heading level (1-6) or back to a paragraph (0). */
+  setBlockHeading(index, level) {
+    const block = this.blocks[index];
+    if (!block) return false;
+    const body = block.raw.replace(/^[ \t]*#{1,6}[ \t]+/, '');
+    const nextRaw = level > 0 ? '#'.repeat(level) + ' ' + body : body;
+    if (nextRaw === block.raw) return false;
+    this.mutate('structural', () => {
+      this.replaceBlock(index, nextRaw);
+      MD.setCaretOffset(this.root.children[index], Math.min(this.prefixLength(this.blocks[index]), nextRaw.length));
+      this.updateActiveBlock();
+      this.emitChange();
+    });
+    return true;
+  }
+
+  /** Wraps the block as a `>` quote, or unwraps an existing quote. */
+  toggleBlockQuote(index) {
+    const block = this.blocks[index];
+    if (!block) return false;
+    const lines = block.raw.split('\n');
+    const quoted = lines.every(line => /^[ \t]*>[ \t]?/.test(line) || line === '');
+    const nextRaw = quoted
+      ? lines.map(line => line.replace(/^([ \t]*)>[ \t]?/, '$1')).join('\n')
+      : lines.map(line => '> ' + line).join('\n');
+    if (nextRaw === block.raw) return false;
+    this.mutate('structural', () => {
+      this.replaceBlock(index, nextRaw);
+      this.updateActiveBlock();
+      this.emitChange();
+    });
+    return true;
+  }
+
+  /** Converts a block to an unordered list item, or strips list markers. */
+  toggleBlockList(index) {
+    const block = this.blocks[index];
+    if (!block) return false;
+    const lines = block.raw.split('\n');
+    const isList = block.type === 'ul' || block.type === 'ol';
+    const nextRaw = isList
+      ? lines.map(line => line.replace(/^([ \t]*)(?:[-*+]|\d+[.)])[ \t]+/, '$1')).join('\n')
+      : lines.map(line => '- ' + line.replace(/^[ \t]*[-*+][ \t]+/, '')).join('\n');
+    if (nextRaw === block.raw) return false;
+    this.mutate('structural', () => {
+      this.replaceBlock(index, nextRaw);
+      this.updateActiveBlock();
+      this.emitChange();
+    });
+    return true;
+  }
+
+  /** Wraps the block body in a fenced code block with the given language. */
+  setBlockCode(index, language) {
+    const block = this.blocks[index];
+    if (!block) return false;
+    if (block.type === 'code') return false;
+    const lines = block.raw.split('\n');
+    const body = lines.map(line => line.replace(/^[ \t]*>[ \t]?/, '')).join('\n');
+    const nextRaw = '```' + (language || '') + '\n' + body + '\n```';
+    this.mutate('structural', () => {
+      this.replaceBlock(index, nextRaw);
+      MD.setCaretOffset(this.root.children[index], this.prefixLength(this.blocks[index]));
+      this.updateActiveBlock();
+      this.emitChange();
+    });
+    return true;
+  }
+
+  /** Duplicates a block directly after itself. */
+  duplicateBlock(index) {
+    const block = this.blocks[index];
+    if (!block) return false;
+    const copy = { ...block };
+    const blocks = this.blocks.slice();
+    blocks.splice(index + 1, 0, copy);
+    this.mutate('structural', () => {
+      this.setBlocksAndCaret(blocks, index + 1, 0);
+      this.emitChange();
+    });
+    return true;
+  }
+
+  /** Removes a block (the last remaining block is cleared instead of removed). */
+  deleteBlock(index) {
+    const block = this.blocks[index];
+    if (!block) return false;
+    if (this.blocks.length === 1) {
+      this.setContent('', { resetHistory: false });
+      this.emitChange();
+      return true;
+    }
+    const blocks = this.blocks.slice();
+    blocks.splice(index, 1);
+    this.mutate('structural', () => {
+      this.setBlocksAndCaret(blocks, Math.min(index, blocks.length - 1), 0);
+      this.emitChange();
+    });
+    return true;
+  }
+
+  /** Copies plain text to the OS clipboard through an off-screen textarea fallback. */
+  copyPlainText(text) {
+    if (!text) return Promise.resolve(false);
+    if (window.api && window.api.writeClipboardText) {
+      return Promise.resolve(window.api.writeClipboardText(text)).then(() => true, () => false);
+    }
+    return new Promise((resolve) => {
+      const fallback = () => {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        let ok = false;
+        try { ok = document.execCommand('copy'); } catch (_) {}
+        document.body.removeChild(ta);
+        resolve(ok);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => resolve(true), fallback);
+      } else {
+        fallback();
+      }
+    });
+  }
+
+  /** Plain, rendered text of the current selection (hidden Markdown markers stripped). */
+  selectionVisibleText() {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return '';
+    const holder = document.createElement('div');
+    holder.appendChild(sel.getRangeAt(0).cloneContents());
+    holder.querySelectorAll('.md-mark, .md-img-label, .md-task-mark, [data-decorator]')
+      .forEach((node) => node.remove());
+    holder.querySelectorAll('img.md-img').forEach((img) => {
+      img.replaceWith(document.createTextNode(img.getAttribute('alt') || ''));
+    });
+    return holder.textContent || '';
+  }
+
+  /** Copies the visible (rendered) text of the current selection. */
+  copySelection() {
+    const text = this.selectionVisibleText();
+    if (!text) return Promise.resolve(false);
+    return this.copyPlainText(text);
+  }
+
+  /** Copies the Markdown source covered by the current selection. */
+  copySelectionMarkdown() {
+    const bounds = this.selectionDocRange();
+    if (!bounds) return Promise.resolve(false);
+    return this.copyPlainText(this.getContent().slice(bounds.start, bounds.end));
+  }
+
+  /** Copies the visible selection, then deletes the range as one undo step. */
+  cutSelection() {
+    const bounds = this.selectionDocRange();
+    if (!bounds) return Promise.resolve(false);
+    const text = this.selectionVisibleText() || this.getContent().slice(bounds.start, bounds.end);
+    return this.copyPlainText(text).then(() => {
+      this.replaceRange(bounds.start, bounds.end, '', bounds.start);
+      this.root.focus();
+      return true;
+    });
+  }
+
+  /** Inserts plain text at the caret or replaces the current selection. */
+  insertText(text) {
+    if (!text) return false;
+    const bounds = this.selectionDocRange();
+    if (bounds) {
+      return this.replaceRange(bounds.start, bounds.end, text, bounds.start + text.length);
+    }
+    const caret = this.globalCaretOffset();
+    return this.replaceRange(caret, caret, text, caret + text.length);
+  }
+
+  /** Reads the OS clipboard text (Electron) or falls back to the async Clipboard API. */
+  pasteFromClipboard() {
+    const read = window.api && window.api.readClipboardText
+      ? window.api.readClipboardText()
+      : (navigator.clipboard && navigator.clipboard.readText ? navigator.clipboard.readText() : Promise.resolve(''));
+    return Promise.resolve(read).then((text) => {
+      const clean = String(text || '').replace(/\r\n/g, '\n');
+      if (!clean) return false;
+      this.insertText(clean);
+      this.root.focus();
+      return true;
+    });
+  }
+
+  /** Swaps a block with its previous (-1) or next (+1) sibling. */
+  moveBlock(index, direction) {
+    const target = index + direction;
+    if (index < 0 || index >= this.blocks.length) return false;
+    if (target < 0 || target >= this.blocks.length) return false;
+    const blocks = this.blocks.slice();
+    const tmp = blocks[index];
+    blocks[index] = blocks[target];
+    blocks[target] = tmp;
+    this.mutate('structural', () => {
+      this.blocks = blocks;
+      this.refreshLinkDefs();
+      this.renderAll();
+      MD.setCaretOffset(this.root.children[target], 0);
+      this.updateActiveBlock();
+      this.emitChange();
+    });
+    return true;
+  }
+
+  /* ---------- Table editing (context menu actions) ---------- */
+
+  /** Applies a line-array transform to a table block as one undo step. */
+  editTable(index, transform) {
+    const block = this.blocks[index];
+    if (!block || block.type !== 'table') return false;
+    const lines = block.raw.split('\n');
+    const next = transform(lines.slice());
+    if (!next) return false;
+    const nextRaw = next.join('\n');
+    if (nextRaw === block.raw) return false;
+    this.mutate('structural', () => {
+      this.replaceBlock(index, nextRaw);
+      this.updateActiveBlock();
+      this.emitChange();
+    });
+    return true;
+  }
+
+  /** Splits a table line into its `|`-separated parts and the cell offset. */
+  tableLineParts(line) {
+    const parts = line.split('|');
+    const hasLeadingPipe = /^[ \t]*\|/.test(line);
+    const base = hasLeadingPipe ? 1 : 0;
+    return { parts, base };
+  }
+
+  insertTableRowAt(index, rowIndex, before) {
+    return this.editTable(index, (lines) => {
+      const info = MD.tableInfo(lines.join('\n')) || { cols: 1 };
+      const row = '|' + '  |'.repeat(info.cols);
+      const at = Math.max(2, Math.min(rowIndex + (before ? 0 : 1), lines.length));
+      lines.splice(at, 0, row);
+      return lines;
+    });
+  }
+
+  deleteTableRowAt(index, rowIndex) {
+    if (rowIndex < 2) return false;
+    return this.editTable(index, (lines) => {
+      if (rowIndex >= lines.length) return null;
+      const next = lines.slice();
+      next.splice(rowIndex, 1);
+      return next;
+    });
+  }
+
+  insertTableColumnAt(index, colIndex) {
+    return this.editTable(index, (lines) => lines.map((line, i) => {
+      if (!line.includes('|')) return line;
+      const { parts, base } = this.tableLineParts(line);
+      const cellText = i === 1 ? ' --- ' : '  ';
+      const at = base + colIndex + 1;
+      parts.splice(Math.min(at, parts.length - 1), 0, cellText);
+      return parts.join('|');
+    }));
+  }
+
+  deleteTableColumnAt(index, colIndex) {
+    return this.editTable(index, (lines) => {
+      const info = MD.tableInfo(lines.join('\n'));
+      if (!info || info.cols <= 1) return null;
+      return lines.map((line) => {
+        if (!line.includes('|')) return line;
+        const { parts, base } = this.tableLineParts(line);
+        const at = base + colIndex;
+        if (at >= parts.length) return line;
+        parts.splice(at, 1);
+        return parts.join('|');
+      });
+    });
+  }
+
+  setTableColumnAlign(index, colIndex, align) {
+    return this.editTable(index, (lines) => {
+      if (lines.length < 2) return null;
+      const { parts, base } = this.tableLineParts(lines[1]);
+      const at = base + colIndex;
+      if (at >= parts.length) return null;
+      const cell = align === 'center' ? ' :---: ' : align === 'right' ? ' ---: ' : align === 'left' ? ' :--- ' : ' --- ';
+      parts[at] = cell;
+      lines[1] = parts.join('|');
+      return lines;
+    });
+  }
+
+  /** Table cell under a viewport point (right-click), using caretRangeFromPoint when available. */
+  tableCellAtPoint(x, y) {
+    let range = null;
+    if (document.caretRangeFromPoint) range = document.caretRangeFromPoint(x, y);
+    else if (document.caretPositionFromPoint) {
+      const pos = document.caretPositionFromPoint(x, y);
+      if (pos) {
+        range = document.createRange();
+        range.setStart(pos.offsetNode, pos.offset);
+      }
+    }
+    if (!range) return this.tableCellAtCaret();
+    let node = range.startContainer;
+    if (node.nodeType === Node.TEXT_NODE) node = node.parentNode;
+    const blockEl = node && node.closest ? node.closest('.block') : null;
+    if (!blockEl || !this.root.contains(blockEl)) return this.tableCellAtCaret();
+    const idx = this.blockIndex(blockEl);
+    const block = this.blocks[idx];
+    if (!block || block.type !== 'table') return null;
+    const raw = block.raw;
+    const pre = document.createRange();
+    pre.selectNodeContents(blockEl);
+    pre.setEnd(range.startContainer, range.startOffset);
+    const offset = MD.domToText(pre.cloneContents()).length;
+    const lineStart = raw.lastIndexOf('\n', Math.max(0, offset - 1)) + 1;
+    const rowIndex = raw.slice(0, lineStart).split('\n').length - 1;
+    const colIndex = Math.max(0, raw.slice(lineStart, offset).split('|').length - 2);
+    return { blockIndex: idx, rowIndex, colIndex };
+  }
+
+  /** Serializes a DOM selection to document offsets, or null when nothing is selected. */
+  selectionDocRange() {
+    const bounds = this.globalSelectionBounds();
+    if (!bounds || bounds.start >= bounds.end) return null;
+    return bounds;
+  }
+
+  /** Context value for the block under the pointer: type, level and raw Markdown. */
+  blockContextAt(target) {
+    const blockEl = target && target.closest ? target.closest('.block') : null;
+    const el = blockEl && this.root.contains(blockEl) ? blockEl : this.activeBlockEl();
+    const idx = el ? this.blockIndex(el) : -1;
+    const block = idx >= 0 ? this.blocks[idx] : null;
+    if (!block) return null;
+    return {
+      index: idx,
+      type: block.type,
+      level: block.level || 0,
+      raw: block.raw,
+      hasSelection: !!this.selectionDocRange(),
+      inTable: block.type === 'table',
+      selectionText: this.selectionPlainText()
+    };
+  }
+
+  /** Plain text of the current selection (empty when collapsed). */
+  selectionPlainText() {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed) return '';
+    return sel.toString();
+  }
+
+
   renderAll() {
     const frag = document.createDocumentFragment();
     this.blocks.forEach((b, i) => frag.appendChild(this.createBlockEl(b, i)));
@@ -598,6 +1032,7 @@ window.Editor = class Editor {
       }
     });
     this.root.addEventListener('click', (e) => this.handleClick(e));
+    this.root.addEventListener('contextmenu', (e) => this.handleContextMenu(e));
     this.root.addEventListener('change', (e) => this.handleLanguageChange(e));
     this.root.addEventListener('focusin', () => this.updateActiveBlock());
     this.root.addEventListener('keyup', () => this.updateActiveBlock());
@@ -1260,5 +1695,245 @@ window.Editor = class Editor {
       }
     }
     return true;
+  }
+
+  /** Right-click inside the editor: builds the editor context menu for the clicked block. */
+  handleContextMenu(e) {
+    if (!window.ContextMenu) return;
+    e.preventDefault();
+    // Preserve an existing selection when the click lands inside it; otherwise place
+    // the caret at the click point so block/table actions target what the user sees.
+    const sel = window.getSelection();
+    const range = sel && sel.rangeCount ? sel.getRangeAt(0) : null;
+    const clickedInsideSelection = !!(sel && range && !sel.isCollapsed && sel.containsNode(e.target, true));
+    const clickedBlock = e.target && e.target.closest ? e.target.closest('.block') : null;
+    if (clickedBlock && this.root.contains(clickedBlock) && !clickedInsideSelection) {
+      const point = this.caretOffsetFromPoint(e.clientX, e.clientY, clickedBlock);
+      if (point) MD.setCaretOffset(clickedBlock, point.offset);
+      this.updateActiveBlock();
+    }
+    if (document.activeElement !== this.root) this.root.focus({ preventScroll: true });
+
+    const ctx = this.blockContextAt(e.target);
+    if (!ctx) return;
+
+    const linkEl = e.target && e.target.closest ? e.target.closest('a.md-link') : null;
+    if (linkEl) {
+      const url = linkEl.dataset.url || linkEl.getAttribute('href') || '';
+      window.ContextMenu.open({
+        x: e.clientX,
+        y: e.clientY,
+        items: [
+          { label: '打开链接', disabled: !url, action: () => { if (window.api && window.api.openExternal) window.api.openExternal(url); } },
+          { label: '复制链接地址', disabled: !url, action: () => this.copyPlainText(url) },
+          { type: 'separator' },
+          ...this.buildBlockContextMenu(ctx)
+        ]
+      });
+      return;
+    }
+
+    const imageEl = e.target && e.target.closest ? e.target.closest('img.md-img') : null;
+    if (imageEl) {
+      const src = imageEl.getAttribute('src') || '';
+      const alt = imageEl.getAttribute('alt') || '';
+      window.ContextMenu.open({
+        x: e.clientX,
+        y: e.clientY,
+        items: [
+          { label: '复制图片地址', disabled: !src, action: () => this.copyPlainText(src) },
+          { label: '复制图片 Markdown', action: () => this.copyPlainText(ctx.raw) },
+          { type: 'separator' },
+          ...this.buildBlockContextMenu(ctx)
+        ]
+      });
+      return;
+    }
+
+    if (ctx.type === 'code') {
+      window.ContextMenu.open({ x: e.clientX, y: e.clientY, items: this.buildCodeContextMenu(ctx) });
+      return;
+    }
+    if (ctx.type === 'table') {
+      const cell = this.tableCellAtPoint(e.clientX, e.clientY);
+      window.ContextMenu.open({ x: e.clientX, y: e.clientY, items: this.buildTableContextMenu(ctx, cell) });
+      return;
+    }
+    window.ContextMenu.open({ x: e.clientX, y: e.clientY, items: this.buildBlockContextMenu(ctx) });
+  }
+
+  /** Document offset inside `blockEl` for a viewport point, or null when unavailable. */
+  caretOffsetFromPoint(x, y, blockEl) {
+    let range = null;
+    if (document.caretRangeFromPoint) range = document.caretRangeFromPoint(x, y);
+    else if (document.caretPositionFromPoint) {
+      const pos = document.caretPositionFromPoint(x, y);
+      if (pos) {
+        range = document.createRange();
+        range.setStart(pos.offsetNode, pos.offset);
+      }
+    }
+    if (!range || !blockEl.contains(range.startContainer)) return null;
+    const pre = document.createRange();
+    pre.selectNodeContents(blockEl);
+    pre.setEnd(range.startContainer, range.startOffset);
+    return { offset: MD.domToText(pre.cloneContents()).length };
+  }
+
+  /** Generic selection + clipboard actions shared by every editor submenu. */
+  selectionMenuItems(ctx) {
+    const hasSelection = ctx.hasSelection;
+    return [
+      { label: '剪切', shortcut: 'Ctrl+X', disabled: !hasSelection, action: () => this.cutSelection() },
+      { label: '复制', shortcut: 'Ctrl+C', disabled: !hasSelection, action: () => this.copySelection() },
+      { label: '粘贴', shortcut: 'Ctrl+V', action: () => this.pasteFromClipboard() },
+      { label: '全选', shortcut: 'Ctrl+A', action: () => this.selectAllDocument() },
+      { type: 'separator' },
+      { label: '复制为 Markdown', disabled: !hasSelection, action: () => this.copySelectionMarkdown() }
+    ];
+  }
+
+  /** Selects the entire document text in the editor. */
+  selectAllDocument() {
+    this.root.focus({ preventScroll: true });
+    const range = document.createRange();
+    range.selectNodeContents(this.root);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    this.updateActiveBlock();
+  }
+
+  /** Heading submenu entries: paragraph + six heading levels. */
+  headingMenuItems(ctx) {
+    const level = ctx.type === 'heading' ? ctx.level : 0;
+    const items = [{ label: '正文段落', action: () => this.setBlockHeading(ctx.index, 0) }];
+    for (let lv = 1; lv <= 6; lv++) {
+      items.push({
+        label: '标题 ' + lv + (lv === level ? '（当前）' : ''),
+        action: () => this.setBlockHeading(ctx.index, lv)
+      });
+    }
+    return items;
+  }
+
+  buildBlockContextMenu(ctx) {
+    const menu = [];
+    const headingLabel = ctx.type === 'heading' ? '标题 ' + ctx.level : '段落';
+    menu.push({ label: '转换为', children: this.headingMenuItems(ctx) });
+    menu.push({
+      label: ctx.type === 'quote' ? '取消引用' : '引用块',
+      action: () => this.toggleBlockQuote(ctx.index)
+    });
+    menu.push({
+      label: (ctx.type === 'ul' || ctx.type === 'ol') ? '取消列表' : '无序列表',
+      action: () => this.toggleBlockList(ctx.index)
+    });
+    menu.push({
+      label: '代码块',
+      action: () => this.setBlockCode(ctx.index, '')
+    });
+    menu.push({ type: 'separator' });
+    menu.push(...this.selectionMenuItems(ctx));
+    menu.push({ type: 'separator' });
+    menu.push({ label: '复制块 Markdown', action: () => this.copyPlainText(ctx.raw) });
+    menu.push({ label: '复制块引用（>）', action: () => this.copyPlainText(ctx.raw.split('\n').map(l => '> ' + l).join('\n')) });
+    menu.push({ type: 'separator' });
+    menu.push({ label: '在上方插入块', action: () => this.insertBlockRelative(ctx.index, -1) });
+    menu.push({ label: '在下方插入块', action: () => this.insertBlockRelative(ctx.index, 1) });
+    menu.push({ label: '复制块', action: () => this.duplicateBlock(ctx.index) });
+    menu.push({ label: '上移块', disabled: ctx.index === 0, action: () => this.moveBlock(ctx.index, -1) });
+    menu.push({ label: '下移块', disabled: ctx.index >= this.blocks.length - 1, action: () => this.moveBlock(ctx.index, 1) });
+    menu.push({ type: 'separator' });
+    menu.push({ label: '删除块', danger: true, action: () => this.deleteBlock(ctx.index) });
+    return menu;
+  }
+
+  insertBlockRelative(index, direction) {
+    const at = direction < 0 ? index : index + 1;
+    const blocks = this.blocks.slice();
+    blocks.splice(at, 0, { type: 'blank', raw: '' });
+    this.mutate('structural', () => {
+      this.setBlocksAndCaret(blocks, at, 0);
+      this.emitChange();
+    });
+    return true;
+  }
+
+  buildCodeContextMenu(ctx) {
+    const block = this.blocks[ctx.index];
+    const lines = block.raw.split('\n');
+    const hasClosing = lines.length > 1
+      && /^[ \t]*(`{3,}|~{3,})[ \t]*$/.test(lines[lines.length - 1]);
+    const code = lines.slice(1, hasClosing ? -1 : undefined).join('\n');
+    return [
+      { label: '复制代码', action: () => this.copyPlainText(code) },
+      { label: '复制块 Markdown', action: () => this.copyPlainText(ctx.raw) },
+      { type: 'separator' },
+      {
+        label: '切换语言',
+        children: CODE_LANGUAGES.map(([value, label]) => ({
+          label: label || value || '纯文本',
+          action: () => this.setCodeLanguage(ctx.index, value)
+        }))
+      },
+      { type: 'separator' },
+      { label: '在上方插入块', action: () => this.insertBlockRelative(ctx.index, -1) },
+      { label: '在下方插入块', action: () => this.insertBlockRelative(ctx.index, 1) },
+      { label: '复制块', action: () => this.duplicateBlock(ctx.index) },
+      { label: '上移块', disabled: ctx.index === 0, action: () => this.moveBlock(ctx.index, -1) },
+      { label: '下移块', disabled: ctx.index >= this.blocks.length - 1, action: () => this.moveBlock(ctx.index, 1) },
+      { type: 'separator' },
+      { label: '删除块', danger: true, action: () => this.deleteBlock(ctx.index) }
+    ];
+  }
+
+  /** Rewrites the opening fence language of a code block. */
+  setCodeLanguage(index, language) {
+    const block = this.blocks[index];
+    if (!block || block.type !== 'code') return false;
+    const lines = block.raw.split('\n');
+    const m = lines[0].match(/^([ \t]*)(`{3,}|~{3,})(.*)$/);
+    if (!m) return false;
+    lines[0] = m[1] + m[2] + (language || '');
+    const nextRaw = lines.join('\n');
+    if (nextRaw === block.raw) return false;
+    this.mutate('structural', () => {
+      this.replaceBlock(index, nextRaw);
+      this.updateActiveBlock();
+      this.emitChange();
+    });
+    return true;
+  }
+
+  buildTableContextMenu(ctx, cell) {
+    const blockIndex = ctx.index;
+    const hasCell = !!cell;
+    const rowIndex = hasCell ? cell.rowIndex : -1;
+    const colIndex = hasCell ? cell.colIndex : -1;
+    const menu = [];
+    menu.push({ label: '在上方插入行', disabled: !hasCell, action: () => this.insertTableRowAt(blockIndex, rowIndex, true) });
+    menu.push({ label: '在下方插入行', disabled: !hasCell, action: () => this.insertTableRowAt(blockIndex, rowIndex, false) });
+    menu.push({ label: '删除当前行', disabled: !hasCell || rowIndex < 2, action: () => this.deleteTableRowAt(blockIndex, rowIndex) });
+    menu.push({ type: 'separator' });
+    menu.push({ label: '在右侧插入列', disabled: !hasCell, action: () => this.insertTableColumnAt(blockIndex, colIndex) });
+    menu.push({ label: '删除当前列', disabled: !hasCell, action: () => this.deleteTableColumnAt(blockIndex, colIndex) });
+    menu.push({
+      label: '列对齐方式',
+      disabled: !hasCell,
+      children: [
+        { label: '左对齐', action: () => this.setTableColumnAlign(blockIndex, colIndex, 'left') },
+        { label: '居中', action: () => this.setTableColumnAlign(blockIndex, colIndex, 'center') },
+        { label: '右对齐', action: () => this.setTableColumnAlign(blockIndex, colIndex, 'right') },
+        { label: '默认', action: () => this.setTableColumnAlign(blockIndex, colIndex, '') }
+      ]
+    });
+    menu.push({ type: 'separator' });
+    menu.push({ label: '复制表格 Markdown', action: () => this.copyPlainText(ctx.raw) });
+    menu.push({ type: 'separator' });
+    menu.push(...this.selectionMenuItems(ctx));
+    menu.push({ type: 'separator' });
+    menu.push({ label: '删除表格', danger: true, action: () => this.deleteBlock(blockIndex) });
+    return menu;
   }
 };
