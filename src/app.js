@@ -14,6 +14,8 @@
       readFile: async () => ({ content: '' }),
       writeFile: async () => ({ mtimeMs: Date.now() }),
       fileExists: async () => false,
+      watchFile: async () => null,
+      unwatchFile: async () => {},
       exportPdf: async () => null,
       listDir: async () => [],
       getRecent: async () => [],
@@ -22,7 +24,8 @@
       reveal: async () => {},
       openExternal: async () => {},
       onMenuAction: () => () => {},
-      onOpenPath: () => () => {}
+      onOpenPath: () => () => {},
+      onFileChanged: () => () => {}
     };
   }
 
@@ -49,7 +52,9 @@
     replaceInput: $('replace-input'),
     btnFindCase: $('btn-find-case'),
     btnFindWord: $('btn-find-word'),
-    btnFindRegex: $('btn-find-regex')
+    btnFindRegex: $('btn-find-regex'),
+    conflictBanner: $('conflict-banner'),
+    conflictText: $('conflict-text')
   };
 
   const state = {
@@ -61,6 +66,7 @@
     theme: localStorage.getItem('typora-lite-theme') || 'light',
     focusMode: false,
     autosaveTimer: null,
+    externalChanges: [],
     find: {
       open: false,
       replaceMode: false,
@@ -160,11 +166,13 @@
       return;
     }
     try {
-      const { content } = await window.api.readFile(filePath);
+      const { content, mtimeMs } = await window.api.readFile(filePath);
       flushAutosave();
       const tab = createTab(filePath, content);
+      tab.mtimeMs = mtimeMs;
       state.activeId = tab.id;
       MD.setBaseDir(dirname(filePath));
+      await window.api.watchFile(filePath, mtimeMs);
       editor.setContent(content);
       refreshFindOnDocumentLoad();
       await window.api.addRecent(filePath);
@@ -196,6 +204,11 @@
     const index = state.tabs.indexOf(tab);
     if (index === -1) return;
     state.tabs.splice(index, 1);
+    if (tab.filePath && !state.tabs.some(t => t.filePath === tab.filePath)) {
+      window.api.unwatchFile(tab.filePath);
+    }
+    state.externalChanges = state.externalChanges.filter(c => c.tabId !== tab.id);
+    renderConflictBanner();
     if (state.tabs.length === 0) {
       createTab(null, '');
     }
@@ -230,6 +243,7 @@
       tab.savedContent = tab.content;
       tab.dirty = false;
       tab.mtimeMs = mtimeMs;
+      await window.api.watchFile(tab.filePath, mtimeMs);
       if (activeTab() === tab) {
         renderSaveState('已保存 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false }));
         renderTabs();
@@ -257,6 +271,7 @@
       tab.savedContent = tab.content;
       tab.dirty = false;
       tab.mtimeMs = mtimeMs;
+      await window.api.watchFile(target, mtimeMs);
       MD.setBaseDir(dirname(target));
       await window.api.addRecent(target);
       if (!state.workspaceRoot) state.workspaceRoot = dirname(target);
@@ -270,6 +285,70 @@
       await window.api.notice({ title: '另存为失败', message: String(err.message || err), type: 'error' });
       return false;
     }
+  }
+
+  /* ---------- External file changes ---------- */
+
+  function onExternalFileChanged({ filePath, mtimeMs }) {
+    const tab = state.tabs.find(t => t.filePath === filePath);
+    if (!tab || mtimeMs === tab.mtimeMs) return;
+    if (state.externalChanges.some(c => c.tabId === tab.id && c.mtimeMs === mtimeMs)) return;
+    state.externalChanges.push({ tabId: tab.id, filePath, mtimeMs });
+    renderConflictBanner();
+  }
+
+  function renderConflictBanner() {
+    const change = state.externalChanges[0];
+    if (!change) {
+      els.conflictBanner.classList.add('hidden');
+      return;
+    }
+    const tab = state.tabs.find(t => t.id === change.tabId);
+    if (!tab) {
+      state.externalChanges.shift();
+      renderConflictBanner();
+      return;
+    }
+    const dirtyHint = isDirty(tab) ? '（当前有未保存的编辑）' : '';
+    els.conflictText.textContent = '「' + tabTitle(tab) + '」在编辑器外被修改' + dirtyHint + '，请选择处理方式。';
+    els.conflictBanner.classList.remove('hidden');
+  }
+
+  async function resolveExternalChange(action) {
+    const change = state.externalChanges.shift();
+    renderConflictBanner();
+    if (!change) return;
+    const tab = state.tabs.find(t => t.id === change.tabId);
+    if (!tab) return;
+
+    if (action === 'reload') {
+      try {
+        const { content, mtimeMs } = await window.api.readFile(tab.filePath);
+        tab.content = content;
+        tab.savedContent = content;
+        tab.dirty = false;
+        tab.mtimeMs = mtimeMs;
+        await window.api.watchFile(tab.filePath, mtimeMs);
+        if (activeTab() === tab) {
+          editor.setContent(content);
+          refreshFindOnDocumentLoad();
+          renderTabs();
+          renderTitle();
+          renderOutline();
+          renderStatus();
+          if (state.workspaceRoot) renderTree();
+        }
+        renderSaveState('已从外部重新加载');
+      } catch (err) {
+        await window.api.notice({ title: '重新加载失败', message: String(err.message || err), type: 'error' });
+      }
+    } else if (action === 'keep') {
+      tab.mtimeMs = change.mtimeMs;
+      await window.api.watchFile(tab.filePath, change.mtimeMs);
+      renderSaveState('已保留编辑器内容（磁盘文件未改动）');
+    }
+    // 'dismiss' only closes the notice without changing editor content; tab.mtimeMs
+    // stays at the old value so the next external modification still surfaces.
   }
 
   async function exportPdf() {
@@ -666,6 +745,10 @@
     if (e.target === els.shortcutsModal) els.shortcutsModal.classList.add('hidden');
   });
 
+  $('btn-conflict-reload').addEventListener('click', () => resolveExternalChange('reload'));
+  $('btn-conflict-keep').addEventListener('click', () => resolveExternalChange('keep'));
+  $('btn-conflict-dismiss').addEventListener('click', () => resolveExternalChange('dismiss'));
+
   $('btn-find-close').addEventListener('click', closeFind);
   $('btn-find-prev').addEventListener('click', () => goToMatch(-1));
   $('btn-find-next').addEventListener('click', () => goToMatch(1));
@@ -810,6 +893,7 @@
 
   window.api.onMenuAction(handleAction);
   window.api.onOpenPath(openFile);
+  window.api.onFileChanged(onExternalFileChanged);
 
   /* ---------- Bootstrap ---------- */
   setTheme(state.theme);
@@ -839,11 +923,13 @@
       '---',
       '',
       '```js',
+      '/* 跨行块注释：续行保持着色 */',
       'const editor = new Editor(document.getElementById("editor"));',
-      'editor.setContent("# Hello, Markdown");',
+      'editor.setContent(`# Hello, Markdown',
+      '第二行模板字符串也保持着色`);',
       '```',
       '',
-      '桌面版（Electron）另提供本地目录树、多标签、自动保存与 A4 PDF 导出。'
+      '代码块右上角可切换语言或复制代码。桌面版（Electron）另提供本地目录树、多标签、自动保存、外部文件变更检测与 A4 PDF 导出。'
     ].join('\n');
     const tab = activeTab();
     tab.content = sample;

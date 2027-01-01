@@ -5,6 +5,14 @@
  * Each line-group is a `.block` whose textContent is its exact Markdown source;
  * MD.renderBlockInner() only changes presentation, never the characters.
  */
+const CODE_LANGUAGES = [
+  ['', '纯文本'], ['js', 'JavaScript'], ['ts', 'TypeScript'], ['jsx', 'JSX'],
+  ['tsx', 'TSX'], ['py', 'Python'], ['html', 'HTML/XML'], ['css', 'CSS/SCSS'],
+  ['json', 'JSON'], ['sql', 'SQL'], ['sh', 'Shell'], ['c', 'C'], ['cpp', 'C++'],
+  ['java', 'Java'], ['go', 'Go'], ['rs', 'Rust'], ['php', 'PHP'], ['swift', 'Swift'],
+  ['kt', 'Kotlin']
+];
+
 window.Editor = class Editor {
   constructor(root, onChange) {
     this.root = root;
@@ -272,7 +280,29 @@ window.Editor = class Editor {
     el.dataset.type = block.type;
     if (block.level) el.dataset.level = String(block.level);
     el.innerHTML = MD.renderBlockInner(block.raw, block.type);
+    if (block.type === 'code') el.appendChild(this.createCodeToolbar(block));
     return el;
+  }
+
+  /** Non-text widget: ignored by domToText() and caret offset calculation. */
+  createCodeToolbar(block) {
+    const lang = MD.codeLanguage(block.raw);
+    const options = CODE_LANGUAGES.map(([value, label]) =>
+      '<option value="' + MD.escapeHtml(value) + '"' + (value === lang ? ' selected' : '') + '>'
+      + MD.escapeHtml(label || value) + '</option>'
+    );
+    if (lang && !CODE_LANGUAGES.some(([value]) => value === lang)) {
+      options.unshift('<option value="' + MD.escapeHtml(lang) + '" selected>'
+        + MD.escapeHtml(lang) + '</option>');
+    }
+    const toolbar = document.createElement('div');
+    toolbar.className = 'code-toolbar';
+    toolbar.dataset.decorator = 'true';
+    toolbar.setAttribute('contenteditable', 'false');
+    toolbar.innerHTML = '<select class="code-lang-select" data-code-lang title="切换代码语言">'
+      + options.join('') + '</select>'
+      + '<button class="code-copy-btn" data-code-copy type="button" title="复制代码">复制</button>';
+    return toolbar;
   }
 
   renderAll() {
@@ -525,6 +555,7 @@ window.Editor = class Editor {
     this.root.addEventListener('keydown', (e) => this.handleKeyDown(e));
     this.root.addEventListener('paste', (e) => this.handlePaste(e));
     this.root.addEventListener('click', (e) => this.handleClick(e));
+    this.root.addEventListener('change', (e) => this.handleLanguageChange(e));
     this.root.addEventListener('focusin', () => this.updateActiveBlock());
     this.root.addEventListener('keyup', () => this.updateActiveBlock());
     this.root.addEventListener('mouseup', () => this.updateActiveBlock());
@@ -949,7 +980,71 @@ window.Editor = class Editor {
     });
   }
 
+  handleLanguageChange(e) {
+    const select = e.target;
+    if (!select || !select.matches || !select.matches('[data-code-lang]')) return;
+    const blockEl = select.closest('.block');
+    if (!blockEl) return;
+    const idx = this.blockIndex(blockEl);
+    if (idx < 0 || !this.blocks[idx] || this.blocks[idx].type !== 'code') return;
+    const lines = this.blocks[idx].raw.split('\n');
+    const fence = lines[0].match(/^([ \t]*)(`{3,}|~{3,})[ \t]*([^\s]*)(.*)$/);
+    if (!fence) return;
+    const lang = select.value;
+    const extra = fence[4].trim();
+    const info = lang ? (lang + (extra ? ' ' + extra : '')) : extra;
+    const head = fence[1] + fence[2] + (info ? (lang ? '' : ' ') + info : '');
+    const nextRaw = [head].concat(lines.slice(1)).join('\n');
+    const caret = MD.getCaretOffset(blockEl);
+    this.mutate('structural', () => {
+      this.replaceBlock(idx, nextRaw);
+      MD.setCaretOffset(this.root.children[idx], Math.min(caret, nextRaw.length));
+      this.updateActiveBlock();
+      this.emitChange();
+    });
+  }
+
+  handleCopyCode(e) {
+    const btn = e.target.closest && e.target.closest('[data-code-copy]');
+    if (!btn) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    const blockEl = btn.closest('.block');
+    const idx = blockEl ? this.blockIndex(blockEl) : -1;
+    const block = idx >= 0 ? this.blocks[idx] : null;
+    if (!block || block.type !== 'code') return true;
+    const lines = block.raw.split('\n');
+    const hasClosing = lines.length > 1
+      && /^[ \t]*(`{3,}|~{3,})[ \t]*$/.test(lines[lines.length - 1]);
+    const code = lines.slice(1, hasClosing ? -1 : undefined).join('\n');
+
+    const feedback = (copied) => {
+      const label = copied ? '已复制' : '复制失败';
+      btn.textContent = label;
+      setTimeout(() => { if (btn.isConnected) btn.textContent = '复制'; }, 1200);
+    };
+    const fallback = () => {
+      const ta = document.createElement('textarea');
+      ta.value = code;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      let ok = false;
+      try { ok = document.execCommand('copy'); } catch (_) {}
+      document.body.removeChild(ta);
+      feedback(ok);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(code).then(() => feedback(true), fallback);
+    } else {
+      fallback();
+    }
+    return true;
+  }
+
   handleClick(e) {
+    if (this.handleCopyCode(e)) return;
     const link = e.target.closest && e.target.closest('a.md-link');
     if (!link) return;
     e.preventDefault();

@@ -75,6 +75,15 @@
         </div>
       </div>
 
+      <div class="conflict-banner hidden" id="conflict-banner" role="alert">
+        <span class="conflict-text" id="conflict-text"></span>
+        <div class="conflict-actions">
+          <button class="text-btn conflict-primary" id="btn-conflict-reload" type="button">重新加载</button>
+          <button class="text-btn" id="btn-conflict-keep" type="button">保留我的编辑</button>
+          <button class="icon-btn" id="btn-conflict-dismiss" type="button" title="稍后处理">×</button>
+        </div>
+      </div>
+
       <div class="editor-wrap">
         <div id="editor" class="editor" contenteditable="true" spellcheck="false" aria-label="Markdown 编辑器"></div>
       </div>

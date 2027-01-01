@@ -11,6 +11,8 @@ contextBridge.exposeInMainWorld('api', {
   readFile: (filePath) => ipcRenderer.invoke('file:read', filePath),
   writeFile: (filePath, content) => ipcRenderer.invoke('file:write', { filePath, content }),
   fileExists: (filePath) => ipcRenderer.invoke('file:exists', filePath),
+  watchFile: (filePath, mtimeMs) => ipcRenderer.invoke('watch:file', { filePath, mtimeMs }),
+  unwatchFile: (filePath) => ipcRenderer.invoke('unwatch:file', filePath),
   exportPdf: (payload) => ipcRenderer.invoke('export:pdf', payload),
   listDir: (dirPath) => ipcRenderer.invoke('dir:list', dirPath),
   getRecent: () => ipcRenderer.invoke('recent:get'),
@@ -28,5 +30,10 @@ contextBridge.exposeInMainWorld('api', {
     const listener = (_, filePath) => handler(filePath);
     ipcRenderer.on('app:openPath', listener);
     return () => ipcRenderer.removeListener('app:openPath', listener);
+  },
+  onFileChanged: (handler) => {
+    const listener = (_, payload) => handler(payload);
+    ipcRenderer.on('file:changedExternal', listener);
+    return () => ipcRenderer.removeListener('file:changedExternal', listener);
   }
 });

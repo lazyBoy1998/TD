@@ -1,7 +1,9 @@
 'use strict';
 
 /**
- * Minimal, dependency-free lexical highlighter for PDF print output.
+ * Minimal, dependency-free lexical highlighter with multi-line state.
+ * Tokenizes an entire code block once (so block comments, template strings
+ * and triple-quoted strings span lines), then splits tokens per line.
  * Every character is escaped and emitted exactly once, so token spans never
  * alter the underlying code text.
  */
@@ -80,9 +82,9 @@ window.Highlight = (function () {
   function codeRules(keywords, literals, types, opts) {
     const rules = [];
     if (opts && opts.hashComment) rules.push({ type: 'comment', re: /#[^\n]*/y });
-    else rules.push({ type: 'comment', re: /\/\/[^\n]*|\/\*[\s\S]*?\*\//y });
+    else rules.push({ type: 'comment', re: /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/y });
     if (opts && opts.templateString) {
-      rules.push({ type: 'string', re: /`(?:\\.|[^`\\])*`/y });
+      rules.push({ type: 'string', re: /`(?:\\.|[^`\\])*(?:`|$)/y });
     }
     rules.push({ type: 'string', re: STRING });
     rules.push({ type: 'number', re: NUMBER });
@@ -98,7 +100,7 @@ window.Highlight = (function () {
     js: codeRules(JS_KEYWORDS, JS_LITERALS, JS_TYPES, { templateString: true }),
     py: [
       { type: 'comment', re: /#[^\n]*/y },
-      { type: 'string', re: /"""(?:\\.|[^\\])*?"""|'''(?:\\.|[^\\])*?'''/y },
+      { type: 'string', re: /"""(?:\\.|[^\\])*?(?:"""|$)|'''(?:\\.|[^\\])*?(?:'''|$)/y },
       { type: 'attr', re: /@[A-Za-z_][\w.]*/y },
       { type: 'string', re: /[rRfFbBuU]{0,2}(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/y },
       { type: 'number', re: NUMBER },
@@ -108,7 +110,7 @@ window.Highlight = (function () {
       { type: 'operator', re: OPERATOR }
     ],
     html: [
-      { type: 'comment', re: /<!--[\s\S]*?-->|<!DOCTYPE[^>]*>/iy },
+      { type: 'comment', re: /<!--[\s\S]*?(?:-->|$)|<!DOCTYPE[^>]*>/iy },
       { type: 'tag', re: /<\/?[A-Za-z][\w:-]*/y },
       { type: 'attr', re: /\b[A-Za-z_:][\w:.-]*(?=\s*=)/y },
       { type: 'string', re: STRING },
@@ -116,7 +118,7 @@ window.Highlight = (function () {
       { type: 'literal', re: /&[A-Za-z#][\w#]*;/y }
     ],
     css: [
-      { type: 'comment', re: /\/\*[\s\S]*?\*\//y },
+      { type: 'comment', re: /\/\*[\s\S]*?(?:\*\/|$)/y },
       { type: 'string', re: STRING },
       { type: 'property', re: /[a-zA-Z-]+(?=\s*:)/y },
       { type: 'number', re: /#[0-9a-fA-F]{3,8}\b|\b\d+(?:\.\d+)?(?:px|em|rem|%|vh|vw|s|ms|deg|fr)?\b/y },
@@ -129,7 +131,7 @@ window.Highlight = (function () {
       { type: 'literal', re: /\b(?:true|false|null)\b/y }
     ],
     sql: [
-      { type: 'comment', re: /--[^\n]*|\/\*[\s\S]*?\*\//y },
+      { type: 'comment', re: /--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/y },
       { type: 'string', re: STRING },
       { type: 'number', re: NUMBER },
       wordRule(SQL_KEYWORDS, 'keyword', true),
@@ -172,10 +174,10 @@ window.Highlight = (function () {
     return RULES[FAMILY_MAP[key]] || RULES.generic;
   }
 
-  function codeToHtml(code, lang) {
+  function tokenizeBlock(code, lang) {
     const rules = rulesFor(lang);
     const text = String(code || '');
-    let out = '';
+    const tokens = [];
     let i = 0;
 
     while (i < text.length) {
@@ -183,22 +185,42 @@ window.Highlight = (function () {
       for (const rule of rules) {
         rule.re.lastIndex = i;
         const m = rule.re.exec(text);
-        if (m) {
-          out += rule.type
-            ? '<span class="tok-' + rule.type + '">' + esc(m[0]) + '</span>'
-            : esc(m[0]);
+        if (m && m[0].length > 0) {
+          tokens.push({ type: rule.type || '', text: m[0] });
           i += m[0].length;
           matched = true;
           break;
         }
       }
       if (!matched) {
-        out += esc(text[i]);
+        const last = tokens[tokens.length - 1];
+        if (last && !last.type) last.text += text[i];
+        else tokens.push({ type: '', text: text[i] });
         i++;
       }
     }
-    return out;
+    return tokens;
   }
 
-  return { codeToHtml, rulesFor };
+  /** Tokenize the whole block once, then split tokens into per-line HTML. */
+  function codeToLines(code, lang) {
+    const lines = [''];
+    for (const token of tokenizeBlock(code, lang)) {
+      const parts = token.text.split('\n');
+      for (let p = 0; p < parts.length; p++) {
+        if (p > 0) lines.push('');
+        if (!parts[p]) continue;
+        lines[lines.length - 1] += token.type
+          ? '<span class="tok-' + token.type + '">' + esc(parts[p]) + '</span>'
+          : esc(parts[p]);
+      }
+    }
+    return lines;
+  }
+
+  function codeToHtml(code, lang) {
+    return codeToLines(code, lang).join('\n');
+  }
+
+  return { codeToHtml, codeToLines, rulesFor };
 })();

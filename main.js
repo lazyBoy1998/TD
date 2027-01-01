@@ -57,6 +57,88 @@ function sendToRenderer(channel, payload) {
   }
 }
 
+/* ---------- External file change detection ---------- */
+
+const watchedFiles = new Map();
+let watchPollTimer = null;
+
+async function statMtime(filePath) {
+  try {
+    const stat = await fs.promises.stat(filePath);
+    return stat.mtimeMs;
+  } catch (_) {
+    return null;
+  }
+}
+
+function rearmWatcher(entry) {
+  if (entry.watcher) {
+    try { entry.watcher.close(); } catch (_) {}
+    entry.watcher = null;
+  }
+  try {
+    // Re-arming after a detected change covers atomic save (delete + rename).
+    entry.watcher = fs.watch(entry.filePath, { persistent: false }, () => scheduleWatchCheck(entry));
+    entry.watcher.on('error', () => {});
+  } catch (_) {
+    // Polling below still detects modifications when fs.watch is unavailable.
+  }
+}
+
+function scheduleWatchCheck(entry) {
+  if (entry.timer) return;
+  entry.timer = setTimeout(() => {
+    entry.timer = null;
+    checkWatchedFile(entry);
+  }, 180);
+  if (entry.timer.unref) entry.timer.unref();
+}
+
+async function checkWatchedFile(entry) {
+  if (entry.checking) return;
+  entry.checking = true;
+  try {
+    const current = await statMtime(entry.filePath);
+    if (current === null || current === entry.mtimeMs) return;
+    if (Date.now() < entry.selfWriteUntil && current <= entry.mtimeMs) return;
+    entry.mtimeMs = current;
+    rearmWatcher(entry);
+    sendToRenderer('file:changedExternal', { filePath: entry.filePath, mtimeMs: current });
+  } finally {
+    entry.checking = false;
+  }
+}
+
+function startWatchPoll() {
+  if (watchPollTimer || watchedFiles.size === 0) return;
+  watchPollTimer = setInterval(() => {
+    for (const entry of watchedFiles.values()) checkWatchedFile(entry);
+  }, 2000);
+  if (watchPollTimer.unref) watchPollTimer.unref();
+}
+
+function stopWatchPoll() {
+  if (!watchPollTimer) return;
+  clearInterval(watchPollTimer);
+  watchPollTimer = null;
+}
+
+function touchWatchBaseline(filePath, mtimeMs) {
+  const entry = watchedFiles.get(path.resolve(filePath));
+  if (!entry) return;
+  entry.mtimeMs = mtimeMs;
+  entry.selfWriteUntil = Date.now() + 800;
+}
+
+function clearAllWatchers() {
+  for (const entry of watchedFiles.values()) {
+    if (entry.timer) clearTimeout(entry.timer);
+    if (entry.watcher) { try { entry.watcher.close(); } catch (_) {} }
+  }
+  watchedFiles.clear();
+  stopWatchPoll();
+}
+
 function escapeForHtml(text) {
   return String(text || '')
     .replace(/&/g, '&amp;')
@@ -287,11 +369,48 @@ function registerIpc() {
     await fs.promises.mkdir(path.dirname(resolved), { recursive: true });
     await fs.promises.writeFile(resolved, content, 'utf8');
     const stat = await fs.promises.stat(resolved);
+    touchWatchBaseline(resolved, stat.mtimeMs);
     addRecent(resolved);
     return { mtimeMs: stat.mtimeMs };
   });
 
   ipcMain.handle('file:exists', async (_, filePath) => fs.existsSync(filePath));
+
+  ipcMain.handle('watch:file', async (_, { filePath, mtimeMs }) => {
+    if (!filePath) return null;
+    const resolved = path.resolve(filePath);
+    const current = await statMtime(resolved);
+    if (current === null) return null;
+    let entry = watchedFiles.get(resolved);
+    if (!entry) {
+      entry = {
+        filePath: resolved,
+        watcher: null,
+        timer: null,
+        checking: false,
+        mtimeMs: typeof mtimeMs === 'number' ? mtimeMs : current,
+        selfWriteUntil: 0
+      };
+      watchedFiles.set(resolved, entry);
+      rearmWatcher(entry);
+      startWatchPoll();
+    } else {
+      entry.mtimeMs = typeof mtimeMs === 'number' ? mtimeMs : current;
+      entry.selfWriteUntil = 0;
+    }
+    return current;
+  });
+
+  ipcMain.handle('unwatch:file', (_, filePath) => {
+    if (!filePath) return;
+    const resolved = path.resolve(filePath);
+    const entry = watchedFiles.get(resolved);
+    if (!entry) return;
+    if (entry.timer) clearTimeout(entry.timer);
+    if (entry.watcher) { try { entry.watcher.close(); } catch (_) {} }
+    watchedFiles.delete(resolved);
+    if (watchedFiles.size === 0) stopWatchPoll();
+  });
 
   ipcMain.handle('export:pdf', async (_, { html, title, defaultPath }) => {
     const candidate = defaultPath || '未命名.pdf';
@@ -379,5 +498,6 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => {
+  clearAllWatchers();
   if (process.platform !== 'darwin') app.quit();
 });

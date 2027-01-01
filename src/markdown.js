@@ -386,12 +386,16 @@ window.MD = (function () {
 
     if (type === 'code') {
       const lang = codeLanguage(raw);
+      const hasClosing = lines.length > 1
+        && /^[ \t]*(`{3,}|~{3,})[ \t]*$/.test(lines[lines.length - 1]);
+      const bodyText = lines.slice(1, hasClosing ? -1 : undefined).join('\n');
+      const bodyLines = window.Highlight && window.Highlight.codeToLines
+        ? window.Highlight.codeToLines(bodyText, lang)
+        : bodyText.split('\n').map(escapeHtml);
       return lines.map((line, idx) => {
-        const isFence = idx === 0 || (idx === lines.length - 1 && /^[ \t]*(`{3,}|~{3,})[ \t]*$/.test(line));
+        const isFence = idx === 0 || (hasClosing && idx === lines.length - 1);
         if (isFence) return mark(line);
-        const body = window.Highlight
-          ? window.Highlight.codeToHtml(line, lang)
-          : escapeHtml(line);
+        const body = bodyLines[idx - 1] !== undefined ? bodyLines[idx - 1] : escapeHtml(line);
         return '<span class="md-code-line">' + body + '</span>';
       }).join('<br>');
     }
@@ -428,6 +432,8 @@ window.MD = (function () {
         return;
       }
       if (node.nodeType !== Node.ELEMENT_NODE) return;
+      // Non-text UI decorators (language switcher, copy button) never contribute source text.
+      if (node.dataset && node.dataset.decorator === 'true') return;
       if (node.tagName === 'BR') {
         out += '\n';
         return;
@@ -485,9 +491,20 @@ window.MD = (function () {
     return false;
   }
 
+  function caretTreeWalker(root) {
+    return document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
+      acceptNode(node) {
+        if (node.nodeType === Node.ELEMENT_NODE && node.dataset && node.dataset.decorator === 'true') {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+  }
+
   function setCaretOffset(root, offset) {
     const target = Math.max(0, offset);
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    const walker = caretTreeWalker(root);
     let pos = 0;
     let redirect = false;
     let node;
