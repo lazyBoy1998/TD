@@ -435,6 +435,30 @@ button:hover { background: var(--bg-soft); }
 .block[data-type="code"] .md-mark { color: var(--syntax); }
 .block[data-type="code"] .md-code-line { display: inline; }
 
+/* Tables: source pipes stay in hidden marker nodes so DOM text round-trips
+   exactly, while cells render as a CSS grid with alignment support. */
+.block[data-type="table"] { margin: 0.9em 0; }
+.block[data-type="table"] > br { display: none; }
+.block[data-type="table"] .md-mark { display: none; }
+.md-table-row {
+  display: grid;
+  grid-template-columns: repeat(var(--cols, 2), minmax(72px, 1fr));
+}
+.md-table-sep { height: 0; }
+.md-table-cell {
+  border: 1px solid var(--border-strong);
+  padding: 6px 10px;
+  min-height: 1.9em;
+  overflow-wrap: anywhere;
+}
+.md-table-head .md-table-cell {
+  background: var(--bg-soft);
+  font-weight: 600;
+}
+.block[data-type="table"].active .md-table-cell {
+  border-color: var(--accent);
+}
+
 .editor strong { font-weight: 700; }
 .editor em { font-style: italic; }
 .editor del { color: var(--text-muted); }

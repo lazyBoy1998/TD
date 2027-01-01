@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('api', {
   readFile: (filePath) => ipcRenderer.invoke('file:read', filePath),
   writeFile: (filePath, content) => ipcRenderer.invoke('file:write', { filePath, content }),
   fileExists: (filePath) => ipcRenderer.invoke('file:exists', filePath),
+  exportPdf: (payload) => ipcRenderer.invoke('export:pdf', payload),
   listDir: (dirPath) => ipcRenderer.invoke('dir:list', dirPath),
   getRecent: () => ipcRenderer.invoke('recent:get'),
   addRecent: (filePath) => ipcRenderer.invoke('recent:add', filePath),

@@ -57,6 +57,42 @@ function sendToRenderer(channel, payload) {
   }
 }
 
+function escapeForHtml(text) {
+  return String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function buildPrintHtml(bodyHtml, title) {
+  return `<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><title>${escapeForHtml(title)}</title>
+<style>
+@page { size: A4; margin: 18mm 16mm 20mm; }
+* { box-sizing: border-box; }
+body { margin: 0; color: #24262b; font: 11pt/1.75 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+h1, h2, h3, h4, h5, h6 { line-height: 1.35; margin: 1.1em 0 0.45em; font-weight: 700; }
+h1 { font-size: 2em; border-bottom: 1px solid #e6e6e8; padding-bottom: 0.25em; }
+h2 { font-size: 1.55em; border-bottom: 1px solid #e6e6e8; padding-bottom: 0.2em; }
+h3 { font-size: 1.3em; } h4 { font-size: 1.12em; } h5 { font-size: 1em; } h6 { font-size: 0.92em; color: #5b606a; }
+p { margin: 0 0 0.7em; }
+blockquote { border-left: 3px solid #d0d7e2; margin: 0.8em 0; padding: 0.2em 0 0.2em 14px; color: #5b606a; }
+ul, ol { padding-left: 1.6em; margin: 0.5em 0; }
+li { margin: 0.2em 0; }
+pre { background: #f4f5f7; border: 1px solid #e6e6e8; border-radius: 6px; padding: 10px 14px; white-space: pre-wrap; word-break: break-word; font: 9pt/1.6 Consolas, monospace; page-break-inside: avoid; }
+code { font-family: Consolas, monospace; background: #f4f5f7; border-radius: 3px; padding: 0.1em 0.3em; font-size: 0.9em; }
+pre code { background: none; padding: 0; font-size: inherit; }
+table { width: 100%; border-collapse: collapse; margin: 0.8em 0; page-break-inside: avoid; font-size: 10pt; }
+th, td { border: 1px solid #d4d4d8; padding: 6px 10px; text-align: left; vertical-align: top; }
+th { background: #f4f5f7; font-weight: 600; }
+hr { border: 0; border-top: 1px solid #d4d4d8; margin: 1.2em 0; }
+img { max-width: 100%; }
+a { color: #2f7cf6; }
+strong { font-weight: 700; }
+</style></head><body>${bodyHtml}</body></html>`;
+}
+
 function rebuildMenu() {
   const isMac = process.platform === 'darwin';
   const recentSubmenu = recentFiles.length
@@ -79,6 +115,7 @@ function rebuildMenu() {
         { type: 'separator' },
         { label: '保存', accelerator: 'CmdOrCtrl+S', click: () => sendToRenderer('menu:action', 'save') },
         { label: '另存为...', accelerator: 'CmdOrCtrl+Shift+S', click: () => sendToRenderer('menu:action', 'saveAs') },
+        { label: '导出 PDF...', accelerator: 'CmdOrCtrl+Shift+E', click: () => sendToRenderer('menu:action', 'exportPdf') },
         { type: 'separator' },
         { label: '打开最近的文件', submenu: recentSubmenu },
         { type: 'separator' },
@@ -240,6 +277,50 @@ function registerIpc() {
   });
 
   ipcMain.handle('file:exists', async (_, filePath) => fs.existsSync(filePath));
+
+  ipcMain.handle('export:pdf', async (_, { html, title, defaultPath }) => {
+    const candidate = defaultPath || '未命名.pdf';
+    const resolvedDefault = path.isAbsolute(candidate)
+      ? candidate
+      : path.join(app.getPath('documents'), candidate);
+    const result = await dialog.showSaveDialog(mainWindow, {
+      title: '导出 PDF',
+      defaultPath: resolvedDefault,
+      filters: [{ name: 'PDF 文档', extensions: ['pdf'] }]
+    });
+    if (result.canceled) return null;
+
+    const tempHtml = path.join(app.getPath('temp'), `typora-lite-print-${Date.now()}.html`);
+    let printWindow = null;
+    try {
+      await fs.promises.writeFile(tempHtml, buildPrintHtml(html, title), 'utf8');
+      printWindow = new BrowserWindow({
+        show: false,
+        width: 794,
+        height: 1123,
+        webPreferences: {
+          contextIsolation: true,
+          nodeIntegration: false,
+          webSecurity: false
+        }
+      });
+      await printWindow.loadFile(tempHtml);
+      const pdf = await printWindow.webContents.printToPDF({
+        printBackground: true,
+        pageSize: 'A4',
+        margins: { top: 0.7, bottom: 0.75, left: 0.65, right: 0.65 },
+        displayHeaderFooter: true,
+        headerTemplate: '<div></div>',
+        footerTemplate: '<div style="width:100%;font-size:9px;color:#9aa0aa;text-align:center;font-family:sans-serif;">'
+          + escapeForHtml(title) + ' &nbsp;·&nbsp; 第 <span class="pageNumber"></span> / <span class="totalPages"></span> 页</div>'
+      });
+      await fs.promises.writeFile(result.filePath, pdf);
+      return result.filePath;
+    } finally {
+      if (printWindow && !printWindow.isDestroyed()) printWindow.destroy();
+      try { await fs.promises.unlink(tempHtml); } catch (_) {}
+    }
+  });
 
   ipcMain.handle('dir:list', async (_, dirPath) => {
     const entries = await fs.promises.readdir(dirPath, { withFileTypes: true });

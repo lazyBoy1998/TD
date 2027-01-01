@@ -120,20 +120,29 @@ window.Editor = class Editor {
     el.innerHTML = MD.renderBlockInner(block.raw, block.type);
   }
 
+  makeBlock(raw, fallbackType) {
+    if (raw === '') return { type: fallbackType || 'blank', raw: '' };
+    const info = MD.tableInfo(raw);
+    if (info) return { type: 'table', raw, cols: info.cols, aligns: info.aligns };
+    const type = MD.classifyLine(raw.split('\n')[0]).type;
+    const block = { type, raw };
+    const heading = raw.match(/^(#{1,6})[ \t]+/);
+    if (type === 'heading' && heading) block.level = heading[1].length;
+    return block;
+  }
+
   replaceBlock(index, raw) {
-    const type = raw === ''
-      ? 'blank'
-      : MD.classifyLine(raw.split('\n')[0]).type;
-    this.blocks[index] = { type, raw };
+    const block = this.makeBlock(raw);
+    this.blocks[index] = block;
     this.renderBlock(index);
-    return type;
+    return block.type;
   }
 
   readRaw(el, block) {
     if (block.type === 'blank') {
       return MD.domToText(el).replace(/^\n|\n$/g, '');
     }
-    return this.readRaw(el, block);
+    return MD.getBlockRaw(el, block.type);
   }
 
   blockIndex(el) {
@@ -174,6 +183,10 @@ window.Editor = class Editor {
       start: MD.domToText(startRange.cloneContents()).length,
       end: MD.domToText(endRange.cloneContents()).length
     };
+  }
+
+  tableRowTemplate(cols) {
+    return '|' + '  |'.repeat(Math.max(1, cols || 1));
   }
 
   prefixLength(block) {
@@ -242,6 +255,26 @@ window.Editor = class Editor {
     const idx = this.blockIndex(el);
     const offset = MD.getCaretOffset(el);
     const raw = this.readRaw(el, this.blocks[idx]);
+
+    // Typing a GFM delimiter row directly under a single-line pipe header creates a table.
+    if (idx > 0 && MD.isDelimiterRow(raw) && this.blocks[idx - 1].raw.includes('|')
+      && !this.blocks[idx - 1].raw.includes('\n')) {
+      const headerRaw = this.blocks[idx - 1].raw;
+      const info = MD.tableInfo(headerRaw + '\n' + raw);
+      if (info) {
+        const newRow = '|' + '  |'.repeat(info.cols);
+        const merged = headerRaw + '\n' + raw + '\n' + newRow;
+        const blocks = this.blocks.slice();
+        blocks.splice(idx - 1, 2, { type: 'table', raw: merged, cols: info.cols, aligns: info.aligns });
+        this.blocks = blocks;
+        this.renderAll();
+        MD.setCaretOffset(this.root.children[idx - 1], merged.length - newRow.length + 2);
+        this.updateActiveBlock();
+        this.emitChange();
+        return;
+      }
+    }
+
     this.replaceBlock(idx, raw);
     MD.setCaretOffset(this.root.children[idx], Math.min(offset, raw.length));
     this.updateActiveBlock();
@@ -327,6 +360,39 @@ window.Editor = class Editor {
         this.updateActiveBlock();
         this.emitChange();
       }
+      return;
+    }
+
+    // Table: Enter adds a row below the current one; an empty row exits the table.
+    if (block.type === 'table') {
+      const cols = block.cols || 1;
+      const nextBreak = raw.indexOf('\n', offset);
+      const lineEnd = nextBreak === -1 ? raw.length : nextBreak;
+      const lineStart = raw.lastIndexOf('\n', Math.max(0, offset - 1)) + 1;
+      const currentLine = raw.slice(lineStart, lineEnd);
+      const cells = MD.tokenizeTableRow(currentLine).filter(t => !t.mark);
+      const isEmptyRow = cells.length > 0 && cells.every(t => t.text.trim() === '');
+
+      if (isEmptyRow) {
+        const prefix = raw.slice(0, lineStart);
+        const suffix = raw.slice(lineEnd + 1);
+        const remaining = [prefix, suffix].filter(Boolean).join('\n');
+        const blocks = this.blocks.slice();
+        const replacements = [];
+        if (remaining) replacements.push(this.makeBlock(remaining));
+        replacements.push({ type: 'blank', raw: '' });
+        blocks.splice(idx, 1, ...replacements);
+        this.setBlocksAndCaret(blocks, idx + (remaining ? 1 : 0), 0);
+        return;
+      }
+
+      const newRow = this.tableRowTemplate(cols);
+      const nextRaw = raw.slice(0, lineEnd) + '\n' + newRow + raw.slice(lineEnd);
+      this.blocks[idx] = this.makeBlock(nextRaw);
+      this.renderBlock(idx);
+      MD.setCaretOffset(this.root.children[idx], lineEnd + 3);
+      this.updateActiveBlock();
+      this.emitChange();
       return;
     }
 
@@ -428,8 +494,7 @@ window.Editor = class Editor {
   }
 
   classifyRaw(raw, emptyType) {
-    if (raw === '') return { type: emptyType, raw: '' };
-    return { type: MD.classifyLine(raw.split('\n')[0]).type, raw };
+    return this.makeBlock(raw, emptyType);
   }
 
   withReplaced(index, replacements) {
@@ -496,6 +561,27 @@ window.Editor = class Editor {
     const idx = this.blockIndex(el);
     const raw = this.readRaw(el, this.blocks[idx]);
     const offset = MD.getCaretOffset(el);
+
+    if (this.blocks[idx].type === 'table') {
+      const lineStart = raw.lastIndexOf('\n', Math.max(0, offset - 1)) + 1;
+      const lineEnd = raw.indexOf('\n', offset) === -1 ? raw.length : raw.indexOf('\n', offset);
+      const currentLine = raw.slice(lineStart, lineEnd);
+      const nextPipe = currentLine.indexOf('|', offset - lineStart);
+      if (nextPipe !== -1) {
+        MD.setCaretOffset(el, lineStart + nextPipe + 2);
+        this.updateActiveBlock();
+        return;
+      }
+      const cols = this.blocks[idx].cols || 1;
+      const newRow = this.tableRowTemplate(cols);
+      const nextRaw = raw.slice(0, lineEnd) + '\n' + newRow + raw.slice(lineEnd);
+      this.blocks[idx] = this.makeBlock(nextRaw);
+      this.renderBlock(idx);
+      MD.setCaretOffset(this.root.children[idx], lineEnd + 3);
+      this.updateActiveBlock();
+      this.emitChange();
+      return;
+    }
 
     if (this.blocks[idx].type === 'ul' || this.blocks[idx].type === 'ol') {
       const lineStart = raw.lastIndexOf('\n', Math.max(0, offset - 1)) + 1;

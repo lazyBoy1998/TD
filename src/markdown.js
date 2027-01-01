@@ -191,6 +191,65 @@ window.MD = (function () {
     return { type: 'paragraph' };
   }
 
+  /* ---------- GFM tables ---------- */
+
+  function splitTableCells(line) {
+    const trimmed = String(line).trim();
+    const body = trimmed.replace(/^\|/, '').replace(/\|$/, '');
+    return body.split('|').map(cell => cell.trim());
+  }
+
+  function isDelimiterRow(line) {
+    const trimmed = String(line).trim();
+    if (!trimmed.includes('|')) return false;
+    const cells = splitTableCells(trimmed);
+    return cells.length >= 1 && cells.every(cell => /^:?-{1,}:?$/.test(cell));
+  }
+
+  function tableInfo(raw) {
+    const lines = String(raw).replace(/\r\n/g, '\n').split('\n');
+    if (lines.length < 2 || !lines[0].includes('|') || !isDelimiterRow(lines[1])) return null;
+    const header = splitTableCells(lines[0]);
+    const delim = splitTableCells(lines[1]);
+    if (header.length !== delim.length || delim.length < 1) return null;
+    const aligns = delim.map(cell => {
+      if (cell.startsWith(':') && cell.endsWith(':')) return 'center';
+      if (cell.endsWith(':')) return 'right';
+      if (cell.startsWith(':')) return 'left';
+      return '';
+    });
+    return { cols: delim.length, aligns };
+  }
+
+  /** Split a table line into exact text tokens so concatenation equals the original line. */
+  function tokenizeTableRow(line) {
+    const tokens = [];
+    let body = String(line);
+    let prefix = '';
+    let suffix = '';
+    const leading = body.match(/^[ \t]*\|/);
+    if (leading) {
+      prefix = leading[0];
+      body = body.slice(prefix.length);
+    }
+    const trailing = body.match(/\|[ \t]*$/);
+    if (trailing && body.slice(0, body.length - trailing[0].length).includes('|')) {
+      suffix = trailing[0];
+      body = body.slice(0, body.length - trailing[0].length);
+    }
+    if (prefix) tokens.push({ mark: true, text: prefix });
+    body.split('|').forEach((cell, idx) => {
+      if (idx > 0) tokens.push({ mark: true, text: '|' });
+      tokens.push({ mark: false, text: cell });
+    });
+    if (suffix) tokens.push({ mark: true, text: suffix });
+    return tokens;
+  }
+
+  function alignAttr(align) {
+    return align ? ' style="text-align:' + align + '"' : '';
+  }
+
   function parseBlocks(text) {
     const lines = String(text).replace(/\r\n/g, '\n').split('\n');
     const blocks = [];
@@ -224,6 +283,21 @@ window.MD = (function () {
           lang: fenceInfo[3].trim().split(/\s+/)[0] || ''
         });
         continue;
+      }
+
+      if (i + 1 < lines.length && line.includes('|')) {
+        const info = tableInfo(line + '\n' + lines[i + 1]);
+        if (info) {
+          const buf = [line, lines[i + 1]];
+          i += 2;
+          while (i < lines.length && lines[i].trim() !== ''
+            && lines[i].includes('|') && classifyLine(lines[i]).type === 'paragraph') {
+            buf.push(lines[i]);
+            i++;
+          }
+          blocks.push({ type: 'table', raw: buf.join('\n'), cols: info.cols, aligns: info.aligns });
+          continue;
+        }
       }
 
       if (kind.type === 'heading' || kind.type === 'hr') {
@@ -269,6 +343,31 @@ window.MD = (function () {
     if (type === 'blank') return '<br>';
 
     const lines = String(raw).split('\n');
+
+    if (type === 'table') {
+      const info = tableInfo(raw) || { cols: 1, aligns: [] };
+      return lines.map((line, rowIdx) => {
+        const rowClass = rowIdx === 1 ? 'md-table-row md-table-sep'
+          : (rowIdx === 0 ? 'md-table-row md-table-head' : 'md-table-row');
+        if (rowIdx === 1) {
+          return '<span class="' + rowClass + '" style="--cols:' + info.cols + '">'
+            + mark(line) + '</span>';
+        }
+        let cells = '';
+        let cellIndex = 0;
+        for (const token of tokenizeTableRow(line)) {
+          if (token.mark) {
+            if (token.text) cells += mark(token.text);
+          } else {
+            cells += '<span class="md-table-cell"' + alignAttr(info.aligns[cellIndex]) + '>'
+              + renderInline(token.text) + '</span>';
+            cellIndex++;
+          }
+        }
+        for (let c = cellIndex; c < info.cols; c++) cells += '<span class="md-table-cell"></span>';
+        return '<span class="' + rowClass + '" style="--cols:' + info.cols + '">' + cells + '</span>';
+      }).join('<br>');
+    }
 
     if (type === 'heading') {
       const m = lines[0].match(PATTERNS.heading);
@@ -365,25 +464,48 @@ window.MD = (function () {
     sel.addRange(range);
   }
 
+  function isInvisibleText(node) {
+    const parent = node.parentElement;
+    if (!parent) return false;
+    if (parent.classList.contains('md-img-label')) return true;
+    if (parent.classList.contains('md-mark')) {
+      const block = parent.closest('.block');
+      if (block && block.dataset.type === 'table') return true;
+    }
+    return false;
+  }
+
   function setCaretOffset(root, offset) {
     const target = Math.max(0, offset);
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
     let pos = 0;
+    let redirect = false;
     let node;
 
     while ((node = walker.nextNode())) {
       if (node.nodeType === Node.TEXT_NODE) {
         const len = node.nodeValue.length;
-        if (target <= pos + len) {
+        if (redirect && !isInvisibleText(node)) {
           const range = document.createRange();
-          range.setStart(node, target - pos);
+          range.setStart(node, 0);
           range.collapse(true);
           applyCaret(range);
           return;
         }
+        if (!redirect && target <= pos + len) {
+          if (!isInvisibleText(node)) {
+            const range = document.createRange();
+            range.setStart(node, target - pos);
+            range.collapse(true);
+            applyCaret(range);
+            return;
+          }
+          redirect = true; // target falls inside a hidden marker: snap to next visible text
+        }
         pos += len;
       } else if (node.tagName === 'BR') {
-        if (target === pos) {
+        const hiddenBr = node.parentElement && node.parentElement.dataset.type === 'table';
+        if (!redirect && !hiddenBr && target === pos) {
           const range = document.createRange();
           range.setStartBefore(node);
           range.collapse(true);
@@ -391,7 +513,7 @@ window.MD = (function () {
           return;
         }
         pos += 1;
-        if (target <= pos) {
+        if (!redirect && !hiddenBr && target <= pos) {
           const range = document.createRange();
           range.setStartAfter(node);
           range.collapse(true);
@@ -419,13 +541,81 @@ window.MD = (function () {
     return blocks.map(b => b.raw).join('\n');
   }
 
+  /** Strip editing-only markers from inline HTML to produce clean semantic HTML. */
+  function renderPlainInline(text) {
+    return renderInline(text)
+      .replace(/<span class="md-mark">[\s\S]*?<\/span>/g, '')
+      .replace(/<span class="md-img-label">[\s\S]*?<\/span>/g, '')
+      .replace(/ data-url="[^"]*"/g, '');
+  }
+
+  /** Render a full Markdown document to static semantic HTML for PDF printing. */
+  function renderDocumentHtml(markdown) {
+    return parseBlocks(markdown).map(block => {
+      const lines = block.raw.split('\n');
+      switch (block.type) {
+        case 'heading': {
+          const m = lines[0].match(PATTERNS.heading);
+          return m
+            ? '<h' + m[1].length + '>' + renderPlainInline(m[3]) + '</h' + m[1].length + '>'
+            : '<p>' + renderPlainInline(block.raw) + '</p>';
+        }
+        case 'hr':
+          return '<hr>';
+        case 'blank':
+          return '';
+        case 'code': {
+          const hasClosing = lines.length > 1
+            && /^[ \t]*(`{3,}|~{3,})[ \t]*$/.test(lines[lines.length - 1]);
+          const content = lines.slice(1, hasClosing ? -1 : undefined).join('\n');
+          return '<pre><code>' + escapeHtml(content) + '</code></pre>';
+        }
+        case 'quote': {
+          const inner = lines.map(line => {
+            const m = line.match(/^[ \t]*>[ \t]?(.*)$/);
+            return renderPlainInline(m ? m[1] : line);
+          }).join('<br>');
+          return '<blockquote><p>' + inner + '</p></blockquote>';
+        }
+        case 'ul':
+        case 'ol': {
+          const items = lines.map(line => {
+            const m = line.match(/^[ \t]*(?:[-*+]|\d+[.)])[ \t]+(.*)$/);
+            const indent = (line.match(/^[ \t]*/) || [''])[0].replace(/\t/g, '  ').length;
+            const style = indent ? ' style="margin-left:' + Math.min(indent, 8) + 'em"' : '';
+            return '<li' + style + '>' + renderPlainInline(m ? m[1] : line) + '</li>';
+          }).join('');
+          return '<' + block.type + '>' + items + '</' + block.type + '>';
+        }
+        case 'table': {
+          const info = tableInfo(block.raw) || { cols: 1, aligns: [] };
+          const head = tokenizeTableRow(lines[0]).filter(t => !t.mark)
+            .map((t, i) => '<th' + alignAttr(info.aligns[i]) + '>' + renderPlainInline(t.text) + '</th>').join('');
+          const body = lines.slice(2).map(line =>
+            '<tr>' + tokenizeTableRow(line).filter(t => !t.mark)
+              .map((t, i) => '<td' + alignAttr(info.aligns[i]) + '>' + renderPlainInline(t.text) + '</td>')
+              .join('') + '</tr>'
+          ).join('');
+          return '<table><thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody></table>';
+        }
+        default:
+          return '<p>' + renderPlainInline(block.raw).replace(/\n/g, '<br>') + '</p>';
+      }
+    }).join('\n');
+  }
+
   return {
     setBaseDir,
     escapeHtml,
     renderInline,
+    renderPlainInline,
     classifyLine,
     parseBlocks,
     renderBlockInner,
+    renderDocumentHtml,
+    isDelimiterRow,
+    tableInfo,
+    tokenizeTableRow,
     domToText,
     getBlockRaw,
     getCaretOffset,

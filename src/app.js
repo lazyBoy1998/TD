@@ -14,6 +14,7 @@
       readFile: async () => ({ content: '' }),
       writeFile: async () => ({ mtimeMs: Date.now() }),
       fileExists: async () => false,
+      exportPdf: async () => null,
       listDir: async () => [],
       getRecent: async () => [],
       addRecent: async () => [],
@@ -248,6 +249,42 @@
     }
   }
 
+  async function exportPdf() {
+    const tab = activeTab();
+    if (!tab) return;
+    const title = tabTitle(tab);
+    const html = MD.renderDocumentHtml(editor.getContent());
+    const base = tab.filePath ? tab.filePath.replace(/\.[^.\\/]+$/, '') : title;
+
+    if (isBrowserPreview) {
+      const frame = document.createElement('iframe');
+      frame.style.display = 'none';
+      frame.srcdoc = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8">'
+        + '<title>' + esc(title) + '</title><style>'
+        + '@page{size:A4;margin:18mm 16mm}body{font:11pt/1.75 sans-serif;color:#24262b}'
+        + 'h1,h2,h3,h4,h5,h6{line-height:1.35}pre{background:#f4f5f7;padding:10px 14px;white-space:pre-wrap;page-break-inside:avoid}'
+        + 'table{width:100%;border-collapse:collapse;page-break-inside:avoid}th,td{border:1px solid #d4d4d8;padding:6px 10px;text-align:left}'
+        + 'th{background:#f4f5f7}blockquote{border-left:3px solid #d0d7e2;padding-left:14px;color:#5b606a}img{max-width:100%}'
+        + '</style></head><body>' + html + '</body></html>';
+      document.body.appendChild(frame);
+      frame.addEventListener('load', () => {
+        frame.contentWindow.focus();
+        frame.contentWindow.print();
+        setTimeout(() => frame.remove(), 1500);
+      });
+      return;
+    }
+
+    try {
+      const target = await window.api.exportPdf({ html, title, defaultPath: base + '.pdf' });
+      if (target) {
+        renderSaveState('已导出 PDF：' + basename(target));
+      }
+    } catch (err) {
+      await window.api.notice({ title: '导出 PDF 失败', message: String(err.message || err), type: 'error' });
+    }
+  }
+
   /* ---------- Renderers ---------- */
 
   function renderTabs() {
@@ -407,6 +444,7 @@
       }
       case 'save': await saveTab(tab); break;
       case 'saveAs': await saveAsTab(tab); break;
+      case 'exportPdf': await exportPdf(); break;
       case 'closeTab': await closeTab(tab); break;
       case 'reveal':
         if (tab && tab.filePath) await window.api.reveal(tab.filePath);
@@ -452,6 +490,7 @@
   $('btn-open').addEventListener('click', () => handleAction('open'));
   $('btn-open-folder').addEventListener('click', () => handleAction('openFolder'));
   $('btn-save').addEventListener('click', () => handleAction('save'));
+  $('btn-export-pdf').addEventListener('click', () => handleAction('exportPdf'));
   $('btn-theme').addEventListener('click', () => handleAction('toggleTheme'));
   $('btn-focus').addEventListener('click', () => handleAction('focusMode'));
   $('btn-toggle-sidebar').addEventListener('click', () => handleAction('toggleSidebar'));
@@ -509,6 +548,7 @@
     if (isBrowserPreview && (e.ctrlKey || e.metaKey) && !e.altKey) {
       const key = e.key.toLowerCase();
       const map = { b: 'bold', i: 'italic', e: 'code', k: 'link', s: 'save', n: 'new', o: 'open' };
+      if (e.shiftKey && key === 'e') { e.preventDefault(); handleAction('exportPdf'); return; }
       if (map[key]) { e.preventDefault(); handleAction(map[key]); }
     }
     if (e.key === 'Escape') {
@@ -557,6 +597,13 @@
       '',
       '> 输入 `#` + 空格、`>` + 空格、`-` + 空格、```` ``` ```` + 空格即可自动转换块类型。',
       '',
+      '## 表格',
+      '',
+      '| 功能 | 快捷键 | 说明 |',
+      '| :--- | :---: | ---: |',
+      '| 加粗 | Ctrl+B | 行内格式化 |',
+      '| 导出 PDF | Ctrl+Shift+E | A4 排版输出 |',
+      '',
       '---',
       '',
       '```js',
@@ -564,7 +611,7 @@
       'editor.setContent("# Hello, Markdown");',
       '```',
       '',
-      '桌面版（Electron）另提供本地目录树、多标签、自动保存与原生文件对话框。'
+      '桌面版（Electron）另提供本地目录树、多标签、自动保存与 A4 PDF 导出。'
     ].join('\n');
     const tab = activeTab();
     tab.content = sample;
