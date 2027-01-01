@@ -1,0 +1,13 @@
+{
+  "name": "typora-lite",
+  "version": "0.1.0",
+  "description": "A lightweight WYSIWYG Markdown editor with local file management, built with Electron and zero build tooling.",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^33.0.0"
+  }
+}

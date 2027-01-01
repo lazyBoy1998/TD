@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Typora Lite</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app" id="app">
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-tabs">
+        <button class="side-tab active" data-panel="files" type="button">文件</button>
+        <button class="side-tab" data-panel="outline" type="button">大纲</button>
+      </div>
+
+      <section class="side-panel active" id="panel-files">
+        <div class="panel-actions">
+          <button class="text-btn" id="btn-open-folder" type="button">+ 打开文件夹</button>
+        </div>
+        <div class="tree" id="file-tree">
+          <div class="empty-hint">尚未打开文件夹<br>可拖拽 .md 文件到窗口</div>
+        </div>
+      </section>
+
+      <section class="side-panel" id="panel-outline">
+        <div class="panel-actions">
+          <span class="panel-label">文档标题</span>
+        </div>
+        <div class="outline" id="outline"></div>
+      </section>
+
+      <div class="sidebar-footer">
+        <button class="text-btn" id="btn-recent" type="button">最近文件 ▴</button>
+        <div class="recent-popover hidden" id="recent-popover"></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="tabbar">
+        <div class="tabs" id="tabs"></div>
+        <button class="icon-btn tab-add" id="btn-new" type="button" title="新建文档 (Ctrl+N)">+</button>
+      </header>
+
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <button class="icon-btn" id="btn-toggle-sidebar" type="button" title="切换侧边栏 (Ctrl+\)">☰</button>
+          <span class="crumb" id="crumb">未命名</span>
+        </div>
+        <div class="toolbar-right">
+          <span class="save-state" id="save-state"></span>
+          <button class="text-btn" id="btn-open" type="button" title="打开文件 (Ctrl+O)">打开</button>
+          <button class="text-btn" id="btn-save" type="button" title="保存 (Ctrl+S)">保存</button>
+          <button class="icon-btn" id="btn-theme" type="button" title="切换明暗主题 (Ctrl+Shift+L)">◐</button>
+          <button class="text-btn" id="btn-focus" type="button" title="专注模式 (Ctrl+Shift+F)">专注</button>
+        </div>
+      </div>
+
+      <div class="editor-wrap">
+        <div id="editor" class="editor" contenteditable="true" spellcheck="false" aria-label="Markdown 编辑器"></div>
+      </div>
+
+      <footer class="statusbar">
+        <span id="status-stats">0 行 · 0 字</span>
+        <span class="status-spacer"></span>
+        <span id="status-path"></span>
+      </footer>
+    </main>
+  </div>
+
+  <div class="modal-overlay hidden" id="shortcuts-modal">
+    <div class="modal">
+      <div class="modal-header">
+        <h2>快捷键</h2>
+        <button class="icon-btn" id="btn-close-modal" type="button">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="shortcut-row"><span>新建 / 打开 / 打开文件夹</span><kbd>Ctrl+N / Ctrl+O / Ctrl+Shift+O</kbd></div>
+        <div class="shortcut-row"><span>保存 / 另存为</span><kbd>Ctrl+S / Ctrl+Shift+S</kbd></div>
+        <div class="shortcut-row"><span>加粗 / 斜体 / 行内代码 / 链接</span><kbd>Ctrl+B / I / E / K</kbd></div>
+        <div class="shortcut-row"><span>切换侧边栏 / 主题 / 专注模式</span><kbd>Ctrl+\ / Ctrl+Shift+L / Ctrl+Shift+F</kbd></div>
+        <div class="shortcut-row"><span>输入 # + 空格、&gt; + 空格、- + 空格</span><kbd>自动转换为标题 / 引用 / 列表</kbd></div>
+        <div class="shortcut-row"><span>输入 ``` + 空格</span><kbd>自动转换为代码块</kbd></div>
+        <div class="shortcut-row"><span>Ctrl + 点击链接</span><kbd>在浏览器中打开</kbd></div>
+        <div class="shortcut-row"><span>Esc</span><kbd>退出专注模式 / 关闭弹层</kbd></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="src/markdown.js"></script>
+  <script src="src/editor.js"></script>
+  <script src="src/app.js"></script>
+</body>
+</html>
