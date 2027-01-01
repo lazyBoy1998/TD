@@ -339,6 +339,11 @@ window.MD = (function () {
     return blocks;
   }
 
+  function codeLanguage(raw) {
+    const fence = String(raw).split('\n')[0].match(/^[ \t]*(`{3,}|~{3,})[ \t]*([^\s]*)/);
+    return fence ? fence[2].toLowerCase() : '';
+  }
+
   function renderBlockInner(raw, type) {
     if (type === 'blank') return '<br>';
 
@@ -380,9 +385,14 @@ window.MD = (function () {
     }
 
     if (type === 'code') {
+      const lang = codeLanguage(raw);
       return lines.map((line, idx) => {
         const isFence = idx === 0 || (idx === lines.length - 1 && /^[ \t]*(`{3,}|~{3,})[ \t]*$/.test(line));
-        return isFence ? mark(line) : '<span class="md-code-line">' + escapeHtml(line) + '</span>';
+        if (isFence) return mark(line);
+        const body = window.Highlight
+          ? window.Highlight.codeToHtml(line, lang)
+          : escapeHtml(line);
+        return '<span class="md-code-line">' + body + '</span>';
       }).join('<br>');
     }
 
@@ -565,10 +575,14 @@ window.MD = (function () {
         case 'blank':
           return '';
         case 'code': {
+          const lang = codeLanguage(block.raw);
           const hasClosing = lines.length > 1
             && /^[ \t]*(`{3,}|~{3,})[ \t]*$/.test(lines[lines.length - 1]);
           const content = lines.slice(1, hasClosing ? -1 : undefined).join('\n');
-          return '<pre><code>' + escapeHtml(content) + '</code></pre>';
+          const body = window.Highlight
+            ? window.Highlight.codeToHtml(content, lang)
+            : escapeHtml(content);
+          return '<pre><code class="lang-' + escapeHtml(lang) + '">' + body + '</code></pre>';
         }
         case 'quote': {
           const inner = lines.map(line => {
@@ -610,6 +624,7 @@ window.MD = (function () {
     renderInline,
     renderPlainInline,
     classifyLine,
+    codeLanguage,
     parseBlocks,
     renderBlockInner,
     renderDocumentHtml,

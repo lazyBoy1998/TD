@@ -83,6 +83,18 @@ li { margin: 0.2em 0; }
 pre { background: #f4f5f7; border: 1px solid #e6e6e8; border-radius: 6px; padding: 10px 14px; white-space: pre-wrap; word-break: break-word; font: 9pt/1.6 Consolas, monospace; page-break-inside: avoid; }
 code { font-family: Consolas, monospace; background: #f4f5f7; border-radius: 3px; padding: 0.1em 0.3em; font-size: 0.9em; }
 pre code { background: none; padding: 0; font-size: inherit; }
+.tok-keyword { color: #a626a4; font-weight: 600; }
+.tok-literal { color: #a626a4; font-weight: 600; }
+.tok-string { color: #50a14f; }
+.tok-comment { color: #8a9199; font-style: italic; }
+.tok-number { color: #986801; }
+.tok-function { color: #4078f2; }
+.tok-type { color: #c18401; }
+.tok-operator { color: #383a42; }
+.tok-tag { color: #e45649; }
+.tok-attr { color: #986801; }
+.tok-selector { color: #c18401; font-weight: 600; }
+.tok-property { color: #4078f2; }
 table { width: 100%; border-collapse: collapse; margin: 0.8em 0; page-break-inside: avoid; font-size: 10pt; }
 th, td { border: 1px solid #d4d4d8; padding: 6px 10px; text-align: left; vertical-align: top; }
 th { background: #f4f5f7; font-weight: 600; }

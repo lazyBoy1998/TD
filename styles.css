@@ -15,6 +15,18 @@
   --code-bg: #f4f5f7;
   --selection: rgba(47, 124, 246, 0.18);
   --shadow: 0 12px 32px rgba(0, 0, 0, 0.12);
+  --tok-keyword: #a626a4;
+  --tok-literal: #a626a4;
+  --tok-string: #50a14f;
+  --tok-comment: #8a9199;
+  --tok-number: #986801;
+  --tok-function: #4078f2;
+  --tok-type: #c18401;
+  --tok-operator: #383a42;
+  --tok-tag: #e45649;
+  --tok-attr: #986801;
+  --tok-selector: #c18401;
+  --tok-property: #4078f2;
   --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-editor: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Source Han Sans SC", sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace;
@@ -36,6 +48,18 @@ html[data-theme="dark"] {
   --code-bg: #26282e;
   --selection: rgba(106, 166, 255, 0.26);
   --shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  --tok-keyword: #c678dd;
+  --tok-literal: #c678dd;
+  --tok-string: #98c379;
+  --tok-comment: #7f848e;
+  --tok-number: #d19a66;
+  --tok-function: #61afef;
+  --tok-type: #e5c07b;
+  --tok-operator: #abb2bf;
+  --tok-tag: #e06c75;
+  --tok-attr: #d19a66;
+  --tok-selector: #e5c07b;
+  --tok-property: #61afef;
 }
 
 /* ============================== Base layout ============================== */
@@ -434,6 +458,19 @@ button:hover { background: var(--bg-soft); }
 }
 .block[data-type="code"] .md-mark { color: var(--syntax); }
 .block[data-type="code"] .md-code-line { display: inline; }
+
+.tok-keyword { color: var(--tok-keyword); font-weight: 600; }
+.tok-literal { color: var(--tok-literal); font-weight: 600; }
+.tok-string { color: var(--tok-string); }
+.tok-comment { color: var(--tok-comment); font-style: italic; }
+.tok-number { color: var(--tok-number); }
+.tok-function { color: var(--tok-function); }
+.tok-type { color: var(--tok-type); }
+.tok-operator { color: var(--tok-operator); }
+.tok-tag { color: var(--tok-tag); }
+.tok-attr { color: var(--tok-attr); }
+.tok-selector { color: var(--tok-selector); font-weight: 600; }
+.tok-property { color: var(--tok-property); }
 
 /* Tables: source pipes stay in hidden marker nodes so DOM text round-trips
    exactly, while cells render as a CSS grid with alignment support. */

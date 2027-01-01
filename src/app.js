@@ -263,6 +263,9 @@
         + '<title>' + esc(title) + '</title><style>'
         + '@page{size:A4;margin:18mm 16mm}body{font:11pt/1.75 sans-serif;color:#24262b}'
         + 'h1,h2,h3,h4,h5,h6{line-height:1.35}pre{background:#f4f5f7;padding:10px 14px;white-space:pre-wrap;page-break-inside:avoid}'
+        + '.tok-keyword,.tok-literal{color:#a626a4;font-weight:600}.tok-string{color:#50a14f}.tok-comment{color:#8a9199;font-style:italic}'
+        + '.tok-number,.tok-attr{color:#986801}.tok-function,.tok-property{color:#4078f2}.tok-type,.tok-selector{color:#c18401}'
+        + '.tok-tag{color:#e45649}.tok-operator{color:#383a42}'
         + 'table{width:100%;border-collapse:collapse;page-break-inside:avoid}th,td{border:1px solid #d4d4d8;padding:6px 10px;text-align:left}'
         + 'th{background:#f4f5f7}blockquote{border-left:3px solid #d0d7e2;padding-left:14px;color:#5b606a}img{max-width:100%}'
         + '</style></head><body>' + html + '</body></html>';
