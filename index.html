@@ -61,6 +61,7 @@
         <div class="find-row">
           <input type="text" id="find-input" class="find-input" placeholder="查找" spellcheck="false" autocomplete="off">
           <span class="find-count" id="find-count"></span>
+          <button class="icon-btn find-opt find-scope" id="btn-find-scope" type="button" title="搜索范围：当前文档 / 全目录（工作区）">全目录</button>
           <button class="icon-btn find-opt" id="btn-find-case" type="button" title="区分大小写">Aa</button>
           <button class="icon-btn find-opt" id="btn-find-word" type="button" title="全词匹配">W</button>
           <button class="icon-btn find-opt" id="btn-find-regex" type="button" title="正则表达式">.*</button>
@@ -73,6 +74,7 @@
           <button class="text-btn" id="btn-replace" type="button">替换</button>
           <button class="text-btn" id="btn-replace-all" type="button">全部替换</button>
         </div>
+        <div class="ws-results hidden" id="ws-results"></div>
       </div>
 
       <div class="conflict-banner hidden" id="conflict-banner" role="alert">
@@ -107,6 +109,7 @@
         <div class="shortcut-row"><span>保存 / 另存为 / 导出 PDF</span><kbd>Ctrl+S / Ctrl+Shift+S / Ctrl+Shift+E</kbd></div>
         <div class="shortcut-row"><span>撤销 / 重做</span><kbd>Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z)</kbd></div>
         <div class="shortcut-row"><span>查找 / 查找并替换</span><kbd>Ctrl+F / Ctrl+H</kbd></div>
+        <div class="shortcut-row"><span>全目录（工作区）搜索 / 切换范围</span><kbd>Ctrl+Alt+F（查找面板中的「全目录」按钮切换范围）</kbd></div>
         <div class="shortcut-row"><span>加粗 / 斜体 / 行内代码 / 链接</span><kbd>Ctrl+B / I / E / K</kbd></div>
         <div class="shortcut-row"><span>选区包裹</span><kbd>选中文本后键入 * / ` / ~ / [ / (</kbd></div>
         <div class="shortcut-row"><span>代码块缩进 / 反缩进、继承缩进换行</span><kbd>Tab / Shift+Tab、Enter</kbd></div>

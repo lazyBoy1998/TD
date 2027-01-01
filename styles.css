@@ -694,6 +694,54 @@ button:hover { background: var(--bg-soft); }
 
 .find-panel .text-btn:hover { border-color: var(--accent); color: var(--text); }
 
+.find-panel .icon-btn.find-scope { width: auto; padding: 0 7px; }
+.find-panel .ws-results { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
+.ws-results {
+  max-height: 46vh;
+  overflow-y: auto;
+  margin-top: 2px;
+}
+
+.ws-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-soft);
+}
+.ws-file:hover { background: var(--bg-soft); color: var(--text); }
+.ws-file-name { font-weight: 600; color: var(--text); }
+.ws-file-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: 11px; }
+.ws-file-count { font-size: 11px; color: var(--text-muted); }
+.ws-dirty {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--selection);
+  color: var(--accent);
+}
+
+.ws-hit {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 4px 6px 4px 18px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-soft);
+}
+.ws-hit:hover { background: var(--bg-soft); color: var(--text); }
+.ws-hit.active { background: var(--selection); color: var(--text); }
+.ws-hit-line { flex: 0 0 auto; min-width: 44px; font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); }
+.ws-hit-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-hit-text mark { background: rgba(245, 190, 60, 0.42); color: inherit; border-radius: 2px; padding: 0; }
+html[data-theme="dark"] .ws-hit-text mark { background: rgba(240, 180, 60, 0.34); }
+.ws-empty { padding: 12px 8px; font-size: 12px; color: var(--text-muted); }
+
 .editor mark.find-hit {
   background: rgba(245, 190, 60, 0.34);
   color: inherit;

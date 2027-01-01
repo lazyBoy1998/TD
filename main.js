@@ -3,6 +3,7 @@
 const { app, BrowserWindow, Menu, dialog, ipcMain, shell, clipboard } = require('electron');
 const fs = require('fs');
 const path = require('path');
+const workspaceSearch = require('./workspace-search');
 
 let mainWindow = null;
 let recentFiles = [];
@@ -237,6 +238,7 @@ function rebuildMenu() {
         { type: 'separator' },
         { label: '查找', click: () => sendToRenderer('menu:action', 'find') },
         { label: '查找并替换', click: () => sendToRenderer('menu:action', 'replace') },
+        { label: '在工作区中查找...', accelerator: 'CmdOrCtrl+Alt+F', click: () => sendToRenderer('menu:action', 'findInWorkspace') },
         { type: 'separator' },
         { role: 'cut', label: '剪切' },
         { role: 'copy', label: '复制' },
@@ -506,6 +508,31 @@ function registerIpc() {
     const image = clipboard.readImage();
     if (!image || image.isEmpty()) return null;
     return { ext: 'png', data: image.toPNG().toString('base64'), name: 'clipboard' };
+  });
+
+  /* ---------- Workspace (directory) search & replace ---------- */
+
+  ipcMain.handle('search:find', async (_, options) => {
+    return workspaceSearch.searchDirectory(options || {});
+  });
+
+  ipcMain.handle('search:replaceAll', async (_, options) => {
+    const result = await workspaceSearch.replaceInDirectory(options || {});
+    for (const entry of result.changed) touchWatchBaseline(entry.path, entry.mtimeMs);
+    return result;
+  });
+
+  ipcMain.handle('dialog:ask', async (_, { title, message, detail, confirmLabel, cancelLabel }) => {
+    const result = await dialog.showMessageBox(mainWindow, {
+      type: 'question',
+      buttons: [confirmLabel || '确定', cancelLabel || '取消'],
+      defaultId: 0,
+      cancelId: 1,
+      title: title || '请确认',
+      message: message || '',
+      detail: detail || ''
+    });
+    return result.response === 0;
   });
 
   ipcMain.handle('clipboard:readText', () => clipboard.readText());

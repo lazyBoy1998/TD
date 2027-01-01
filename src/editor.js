@@ -385,6 +385,57 @@ window.Editor = class Editor {
     return true;
   }
 
+  /* ---------- Document-offset navigation (used by find & workspace search) ---------- */
+
+  /** Maps a serialized-document offset to block coordinates { index, offset }. */
+  blockAtDocumentOffset(docOffset) {
+    const target = Math.max(0, Number(docOffset) || 0);
+    let remaining = target;
+    for (let i = 0; i < this.blocks.length; i++) {
+      const len = this.blocks[i].raw.length;
+      if (remaining <= len || i === this.blocks.length - 1) {
+        return { index: i, offset: Math.max(0, Math.min(remaining, len)) };
+      }
+      remaining -= len + 1;
+    }
+    return { index: Math.max(0, this.blocks.length - 1), offset: 0 };
+  }
+
+  /** Places the caret at a serialized-document offset and scrolls the block into view. */
+  focusDocumentOffset(docOffset) {
+    const pos = this.blockAtDocumentOffset(docOffset);
+    return this.focusBlockOffset(pos.index, pos.offset);
+  }
+
+  /** Selects `[start, end)` given in serialized-document offsets. */
+  selectDocumentRange(start, end) {
+    const from = this.blockAtDocumentOffset(start);
+    const to = this.blockAtDocumentOffset(Math.max(start, end));
+    const startEl = this.root.children[from.index];
+    const endEl = this.root.children[to.index];
+    if (!startEl || !endEl) return false;
+    this.root.focus({ preventScroll: true });
+    MD.setCaretOffset(startEl, from.offset);
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount) return false;
+    const anchorRange = sel.getRangeAt(0);
+    const anchorNode = anchorRange.startContainer;
+    const anchorOffset = anchorRange.startOffset;
+    MD.setCaretOffset(endEl, to.offset);
+    const endRange = window.getSelection().getRangeAt(0);
+    const range = document.createRange();
+    try {
+      range.setStart(anchorNode, anchorOffset);
+      range.setEnd(endRange.startContainer, endRange.startOffset);
+    } catch (_) {
+      return false;
+    }
+    sel.removeAllRanges();
+    sel.addRange(range);
+    this.updateActiveBlock();
+    return true;
+  }
+
   /* ---------- Block-level transforms (context menu actions) ---------- */
 
   /** Converts a block to a heading level (1-6) or back to a paragraph (0). */
@@ -946,9 +997,15 @@ window.Editor = class Editor {
   /** matches: [{ start, end }] in serialized document offsets. */
   highlightMatches(matches, activeIndex) {
     const hadFocus = this.root.contains(document.activeElement);
+    // Wrapping text nodes into <mark> elements resets the DOM selection, so remember any
+    // non-collapsed document-level range to restore afterwards (keeps jump-to-match selections).
+    const selection = hadFocus ? this.selectionDocRange() : null;
     const caret = hadFocus ? this.globalCaretOffset() : 0;
     this.clearHighlights();
-    if (!matches || !matches.length) return;
+    if (!matches || !matches.length) {
+      if (selection) this.selectDocumentRange(selection.start, selection.end);
+      return;
+    }
     let blockStart = 0;
     for (let i = 0; i < this.blocks.length; i++) {
       const blockEnd = blockStart + this.blocks[i].raw.length;
@@ -966,7 +1023,8 @@ window.Editor = class Editor {
       if (ranges.length && el) this.highlightBlock(el, ranges, activeIndex);
       blockStart = blockEnd + 1;
     }
-    if (hadFocus) this.setGlobalCaret(Math.min(caret, this.getContent().length));
+    if (selection) this.selectDocumentRange(selection.start, selection.end);
+    else if (hadFocus) this.setGlobalCaret(Math.min(caret, this.getContent().length));
     const active = this.root.querySelector('mark.find-hit.active');
     if (active && active.scrollIntoView) active.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }

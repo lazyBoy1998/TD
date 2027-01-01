@@ -12,6 +12,9 @@
       confirm: async () => 1,
       notice: async () => {},
       readFile: async () => ({ content: '' }),
+      searchDirectory: async () => ({ error: '浏览器预览不支持目录搜索', root: '', files: [], totalMatches: 0, fileCount: 0, scannedFiles: 0, skippedLarge: 0, truncated: false, elapsedMs: 0 }),
+      replaceInDirectory: async () => ({ error: '浏览器预览不支持目录替换', changed: [], totalReplaced: 0, skipped: [], failed: [] }),
+      ask: async () => false,
       importImage: async () => [],
       readClipboardImage: async () => null,
       readClipboardText: async () => '',
@@ -57,6 +60,10 @@
     btnFindCase: $('btn-find-case'),
     btnFindWord: $('btn-find-word'),
     btnFindRegex: $('btn-find-regex'),
+    btnFindScope: $('btn-find-scope'),
+    btnReplace: $('btn-replace'),
+    btnReplaceAll: $('btn-replace-all'),
+    wsResults: $('ws-results'),
     conflictBanner: $('conflict-banner'),
     conflictText: $('conflict-text')
   };
@@ -82,6 +89,22 @@
       matches: [],
       index: -1,
       error: ''
+    },
+    ws: {
+      scope: 'document', // 'document' | 'workspace'
+      loading: false,
+      error: '',
+      files: [],        // [{ path, rel, tabId, dirty, hits: [{ start, end, text, groups, line, col, before, after }] }]
+      flat: [],         // flattened hits across files
+      index: -1,        // active hit in `flat`
+      totalMatches: 0,
+      scannedFiles: 0,
+      skippedLarge: 0,
+      truncated: false,
+      elapsedMs: 0,
+      stale: false,
+      seq: 0,
+      timer: null
     }
   };
 
@@ -774,7 +797,17 @@
     }
     els.statusStats.textContent = meta.stats.lines + ' 行 · ' + meta.stats.words + ' 字 · ' + meta.stats.chars + ' 字符';
     renderOutline();
-    if (state.find.open) refreshFind();
+    if (state.find.open) {
+      if (state.ws.scope === 'workspace') {
+        // Editing a workspace file changes both its hits and (when it becomes dirty) which
+        // source (buffer vs disk) the directory scan should use. Delayed so typing inside
+        // the 900 ms autosave window still sees the dirty buffer instead of re-reading disk.
+        if (state.ws.loading) state.ws.stale = true;
+        else scheduleWorkspaceSearch(450);
+      } else {
+        refreshFind();
+      }
+    }
   }
 
   /* ---------- Find & replace ---------- */
@@ -790,6 +823,15 @@
       ? '(?<![\\w\\u4e00-\\u9fa5])(?:' + source + ')(?![\\w\\u4e00-\\u9fa5])'
       : source;
     return new RegExp(body, f.caseSensitive ? 'g' : 'gi');
+  }
+
+  function buildFindPattern() {
+    const f = state.find;
+    const source = f.regex ? f.query : escapeRegExp(f.query);
+    return {
+      source: f.wholeWord ? '(?<![\\w\\u4e00-\\u9fa5])(?:' + source + ')(?![\\w\\u4e00-\\u9fa5])' : source,
+      flags: f.caseSensitive ? 'g' : 'gi'
+    };
   }
 
   function computeMatches() {
@@ -813,6 +855,258 @@
     }
   }
 
+  /* ---------- Workspace (all-files) search ---------- */
+
+  function workspaceAvailable() {
+    return !!(state.workspaceRoot && window.api && typeof window.api.searchDirectory === 'function');
+  }
+
+  function scheduleWorkspaceSearch(delay) {
+    const ws = state.ws;
+    clearTimeout(ws.timer);
+    if (!state.find.query) {
+      ws.files = [];
+      ws.flat = [];
+      ws.index = -1;
+      ws.totalMatches = 0;
+      ws.error = '';
+      ws.stale = false;
+      renderFindState();
+      return;
+    }
+    if (!workspaceAvailable()) {
+      ws.files = [];
+      ws.flat = [];
+      ws.index = -1;
+      ws.totalMatches = 0;
+      ws.error = state.workspaceRoot ? '当前环境不支持目录搜索' : '请先打开文件夹（工作区）';
+      renderFindState();
+      return;
+    }
+    ws.timer = setTimeout(() => { runWorkspaceSearch(); }, typeof delay === 'number' ? delay : 160);
+  }
+
+  function workspacePayload() {
+    const pattern = buildFindPattern();
+    // Unsaved buffers override their on-disk content, so exclude them from the disk scan.
+    const exclude = state.tabs.filter(t => t.filePath && isDirty(t)).map(t => t.filePath);
+    return {
+      root: state.workspaceRoot,
+      source: pattern.source,
+      flags: pattern.flags,
+      exclude
+    };
+  }
+
+  async function runWorkspaceSearch() {
+    const ws = state.ws;
+    const seq = ++ws.seq;
+    const query = state.find.query;
+    if (!query) {
+      ws.files = [];
+      ws.flat = [];
+      ws.index = -1;
+      ws.totalMatches = 0;
+      ws.error = '';
+      ws.loading = false;
+      ws.stale = false;
+      renderFindState();
+      return;
+    }
+    const payload = workspacePayload();
+    ws.loading = true;
+    ws.stale = false;
+    ws.error = '';
+    renderFindState();
+    let result;
+    try {
+      result = await window.api.searchDirectory(payload);
+    } catch (err) {
+      result = { error: String((err && err.message) || err), files: [], totalMatches: 0 };
+    }
+    if (seq !== ws.seq) return; // a newer search superseded this one
+
+    const previous = ws.index >= 0 && ws.flat[ws.index] ? ws.flat[ws.index] : null;
+    const files = [];
+    const flat = [];
+    for (const file of result.files || []) {
+      const tab = state.tabs.find(t => t.filePath === file.path);
+      const entry = { path: file.path, rel: file.rel, tabId: tab ? tab.id : null, dirty: false, hits: file.hits };
+      files.push(entry);
+      for (const hit of entry.hits) {
+        hit._flat = flat.length;
+        flat.push({ file: entry, hit });
+      }
+    }
+
+    // Dirty open tabs are excluded from the disk scan; search their unsaved buffers here.
+    let re = null;
+    try {
+      re = new RegExp(payload.source, payload.flags);
+    } catch (_) {}
+    if (re) {
+      for (const tab of state.tabs) {
+        if (!tab.filePath || !isDirty(tab)) continue;
+        const rel = relativeToRoot(state.workspaceRoot, tab.filePath);
+        if (rel === null) continue;
+        const hits = findHitsInText(tab.content, re, tab.filePath, rel);
+        if (!hits.length) continue;
+        const entry = { path: tab.filePath, rel, tabId: tab.id, dirty: true, hits };
+        files.push(entry);
+        for (const hit of hits) {
+          hit._flat = flat.length;
+          flat.push({ file: entry, hit });
+        }
+      }
+    }
+
+    ws.files = files;
+    ws.flat = flat;
+    // Keep the active hit selected across automatic re-searches when it still exists.
+    ws.index = -1;
+    if (previous) {
+      const same = flat.findIndex(item =>
+        item.file.path === previous.file.path
+        && item.hit.start === previous.hit.start
+        && item.hit.end === previous.hit.end);
+      if (same !== -1) ws.index = same;
+    }
+    ws.totalMatches = flat.length;
+    ws.scannedFiles = result.scannedFiles || 0;
+    ws.skippedLarge = result.skippedLarge || 0;
+    ws.truncated = !!result.truncated;
+    ws.elapsedMs = result.elapsedMs || 0;
+    ws.loading = false;
+    ws.error = result.error || '';
+    renderFindState();
+    // Edits that happened while the scan was running (a dirty buffer flips a file from disk
+    // source to buffer source) must trigger one more pass once the current one settles.
+    if (ws.stale && state.find.open && ws.scope === 'workspace') {
+      ws.stale = false;
+      scheduleWorkspaceSearch();
+    }
+  }
+
+  /** Relative path of `filePath` under `root`, or null when outside it. */
+  function relativeToRoot(root, filePath) {
+    if (!root || !filePath) return null;
+    const normRoot = String(root).replace(/\\/g, '/').replace(/\/+$/, '');
+    const normFile = String(filePath).replace(/\\/g, '/');
+    const lowerRoot = normRoot.toLowerCase();
+    const lowerFile = normFile.toLowerCase();
+    if (lowerFile === lowerRoot) return '';
+    if (!lowerFile.startsWith(lowerRoot + '/')) return null;
+    return normFile.slice(normRoot.length + 1);
+  }
+
+  /** Finds matches of `re` in an unsaved buffer with line/col and snippets. */
+  function findHitsInText(text, re, filePath, rel) {
+    const hits = [];
+    const buf = new RegExp(re.source, re.flags);
+    let m;
+    let line = 1;
+    let countedTo = 0;
+    while ((m = buf.exec(text)) !== null) {
+      if (m[0].length === 0) {
+        buf.lastIndex++;
+        if (buf.lastIndex > text.length) break;
+        continue;
+      }
+      const start = m.index;
+      const end = start + m[0].length;
+      const lineStart = start === 0 ? 0 : text.lastIndexOf('\n', start - 1) + 1;
+      while (countedTo < lineStart) {
+        if (text.charCodeAt(countedTo) === 10) line++;
+        countedTo++;
+      }
+      let lineEnd = text.indexOf('\n', end);
+      if (lineEnd === -1) lineEnd = text.length;
+      hits.push({
+        path: filePath,
+        rel,
+        line,
+        col: start - lineStart + 1,
+        start,
+        end,
+        before: text.slice(Math.max(lineStart, start - 60), start),
+        match: m[0].replace(/\r?\n/g, ' ⏎ '),
+        after: text.slice(end, Math.min(lineEnd, end + 90)),
+        text: m[0],
+        groups: m.slice(1)
+      });
+      if (hits.length >= 1000) break;
+    }
+    return hits;
+  }
+
+  function workspaceFileCountText() {
+    const ws = state.ws;
+    if (ws.loading) return '搜索中…';
+    if (ws.error) return ws.error;
+    if (!state.find.query) return '';
+    if (!ws.totalMatches) return '0 / 0';
+    const position = ws.index >= 0 ? (ws.index + 1) + ' / ' + ws.totalMatches : ws.totalMatches + ' 处';
+    return position + ' · ' + ws.files.length + ' 个文件';
+  }
+
+  function renderWorkspaceResults() {
+    const ws = state.ws;
+    const box = els.wsResults;
+    if (!box) return;
+    if (ws.scope !== 'workspace') {
+      box.classList.add('hidden');
+      return;
+    }
+    box.classList.remove('hidden');
+    if (!state.find.query) {
+      box.innerHTML = '<div class="ws-empty">输入关键词后会在工作区所有 Markdown / 文本文件中搜索。</div>';
+      return;
+    }
+    if (ws.error) {
+      box.innerHTML = '<div class="ws-empty">' + esc(ws.error) + '</div>';
+      return;
+    }
+    if (!ws.files.length) {
+      box.innerHTML = '<div class="ws-empty">' + (ws.loading ? '搜索中…' : '没有匹配结果') + '</div>';
+      return;
+    }
+    const rows = [];
+    for (const file of ws.files) {
+      rows.push('<div class="ws-file" data-path="' + esc(file.path) + '">'
+        + '<span class="ws-file-name">' + esc(basename(file.path)) + '</span>'
+        + (file.dirty ? '<span class="ws-dirty" title="已修改但未保存">未保存</span>' : '')
+        + '<span class="ws-file-path">' + esc(dirname(file.rel || file.path)) + '</span>'
+        + '<span class="ws-file-count">' + file.hits.length + '</span>'
+        + '</div>');
+      for (const hit of file.hits) {
+        const flatIndex = hit._flat;
+        const active = flatIndex === ws.index;
+        rows.push('<div class="ws-hit' + (active ? ' active' : '') + '" data-flat="' + flatIndex + '">'
+          + '<span class="ws-hit-line">' + hit.line + ':' + hit.col + '</span>'
+          + '<span class="ws-hit-text">' + esc(hit.before) + '<mark>' + esc(hit.text) + '</mark>' + esc(hit.after) + '</span>'
+          + '</div>');
+      }
+    }
+    box.innerHTML = rows.join('');
+    const activeRow = box.querySelector('.ws-hit.active');
+    if (activeRow && activeRow.scrollIntoView) activeRow.scrollIntoView({ block: 'nearest' });
+  }
+
+  function updateWorkspaceButtons() {
+    const inWs = state.ws.scope === 'workspace';
+    const replaceRow = els.findReplaceRow;
+    if (replaceRow && !replaceRow.classList.contains('hidden')) {
+      els.btnReplace.textContent = inWs ? '替换（本文件）' : '替换';
+      els.btnReplace.title = inWs ? '替换当前文档中的当前命中' : '';
+      els.btnReplaceAll.textContent = inWs ? '全部替换（全目录）' : '全部替换';
+      els.btnReplaceAll.title = inWs ? '把工作区所有文件中的匹配替换为「替换为」输入框内容' : '';
+    }
+    if (els.btnFindScope) {
+      els.btnFindScope.classList.toggle('active', inWs);
+      els.btnFindScope.title = inWs ? '搜索范围：全目录（工作区），点击切回当前文档' : '搜索范围：当前文档，点击切换到全目录（工作区）';
+    }
+  }
+
   function nearestMatchIndex() {
     const f = state.find;
     if (!f.matches.length) return -1;
@@ -829,17 +1123,28 @@
     const f = state.find;
     if (f.matches.length) f.index = Math.max(0, Math.min(f.index, f.matches.length - 1));
     else f.index = -1;
-    els.findCount.classList.toggle('invalid', !!f.error);
-    if (f.error) els.findCount.textContent = f.error;
-    else if (!f.query) els.findCount.textContent = '';
-    else els.findCount.textContent = f.matches.length ? (f.index + 1) + ' / ' + f.matches.length : '0 / 0';
+    const ws = state.ws;
+    const wsMode = ws.scope === 'workspace';
+    els.findCount.classList.toggle('invalid', wsMode ? !!ws.error : !!f.error);
+    if (wsMode) {
+      els.findCount.textContent = workspaceFileCountText();
+    } else if (f.error) {
+      els.findCount.textContent = f.error;
+    } else if (!f.query) {
+      els.findCount.textContent = '';
+    } else {
+      els.findCount.textContent = f.matches.length ? (f.index + 1) + ' / ' + f.matches.length : '0 / 0';
+    }
     editor.highlightMatches(f.matches, f.index);
+    renderWorkspaceResults();
+    updateWorkspaceButtons();
   }
 
   function refreshFind() {
     computeMatches();
     state.find.index = nearestMatchIndex();
     renderFindState();
+    if (state.ws.scope === 'workspace') scheduleWorkspaceSearch();
   }
 
   function refreshFindOnDocumentLoad() {
@@ -847,10 +1152,20 @@
     if (state.find.open) refreshFind();
   }
 
-  function openFind(replaceMode) {
+  function openFind(replaceMode, scope) {
     const f = state.find;
     f.open = true;
     f.replaceMode = !!replaceMode;
+    if (scope === 'workspace') {
+      if (!workspaceAvailable()) {
+        state.ws.scope = 'document';
+        state.ws.error = '';
+      } else {
+        state.ws.scope = 'workspace';
+      }
+    } else if (scope === 'document') {
+      state.ws.scope = 'document';
+    }
     f.query = els.findInput.value;
     f.replacement = els.replaceInput.value;
     els.findPanel.classList.remove('hidden');
@@ -864,18 +1179,91 @@
   }
 
   function closeFind() {
+    const ws = state.ws;
+    clearTimeout(ws.timer);
+    ws.seq++;
+    ws.loading = false;
     state.find.open = false;
     els.findPanel.classList.add('hidden');
     editor.clearHighlights();
     els.editor.focus();
   }
 
+  function setFindScope(scope) {
+    const ws = state.ws;
+    if (scope === 'workspace' && !workspaceAvailable()) {
+      ws.error = state.workspaceRoot ? '当前环境不支持目录搜索' : '请先打开文件夹（工作区）';
+      renderFindState();
+      return false;
+    }
+    ws.scope = scope === 'workspace' ? 'workspace' : 'document';
+    if (ws.scope === 'workspace') {
+      ws.error = '';
+      ws.stale = false;
+      scheduleWorkspaceSearch();
+    } else {
+      clearTimeout(ws.timer);
+      ws.seq++;
+      ws.loading = false;
+      ws.files = [];
+      ws.flat = [];
+      ws.index = -1;
+      ws.totalMatches = 0;
+      ws.error = '';
+      ws.stale = false;
+    }
+    renderFindState();
+    return true;
+  }
+
+  function toggleFindScope() {
+    if (state.ws.scope === 'workspace') setFindScope('document');
+    else setFindScope('workspace');
+  }
+
   function goToMatch(step) {
     const f = state.find;
+    const ws = state.ws;
+    if (ws.scope === 'workspace') {
+      const total = ws.flat.length;
+      if (!total) return;
+      if (ws.index < 0) ws.index = step >= 0 ? 0 : total - 1;
+      else ws.index = ((ws.index + step) % total + total) % total;
+      renderFindState();
+      return;
+    }
     if (!f.matches.length) return;
     const len = f.matches.length;
     f.index = ((f.index + step) % len + len) % len;
     renderFindState();
+  }
+
+  /** Opens a workspace hit: switches to its tab, selects the match, highlights in-document. */
+  async function openWorkspaceHit(flatIndex) {
+    const ws = state.ws;
+    const item = ws.flat[flatIndex];
+    if (!item) return false;
+    ws.index = flatIndex;
+    const file = item.file;
+    let tab = state.tabs.find(t => t.filePath === file.path);
+    if (!tab) {
+      await openFile(file.path);
+      tab = state.tabs.find(t => t.filePath === file.path);
+      if (!tab) {
+        ws.index = -1;
+        renderFindState();
+        return false;
+      }
+    }
+    file.tabId = tab.id;
+    if (activeTab() !== tab) activateTab(tab.id);
+    computeMatches();
+    state.find.index = Math.max(0, state.find.matches.findIndex(m => m.start === item.hit.start));
+    // Highlight first: highlightMatches() rebuilds <mark> wrappers and resets the caret,
+    // so the selection has to be applied afterwards to survive.
+    renderFindState();
+    editor.selectDocumentRange(item.hit.start, item.hit.end);
+    return true;
   }
 
   function expandReplacement(replacement, match) {
@@ -897,6 +1285,34 @@
     editor.replaceRange(match.start, match.end, replacement, match.start + replacement.length);
   }
 
+  /** Replaces the currently selected workspace hit inside the active editor buffer. */
+  async function replaceActiveWorkspaceHit() {
+    const ws = state.ws;
+    if (ws.index < 0 || !ws.flat[ws.index]) return;
+    // Select the hit first (opens/activates its tab when needed), then reuse the in-document replace path.
+    const ok = await openWorkspaceHit(ws.index);
+    if (!ok) return;
+    replaceCurrent();
+    // The document changed: re-run the directory search and keep the list in sync.
+    scheduleWorkspaceSearch();
+  }
+
+  function onReplaceClick() {
+    if (state.ws.scope === 'workspace') {
+      replaceActiveWorkspaceHit();
+      return;
+    }
+    replaceCurrent();
+  }
+
+  function onReplaceAllClick() {
+    if (state.ws.scope === 'workspace') {
+      replaceWorkspaceAll();
+      return;
+    }
+    replaceAll();
+  }
+
   function replaceAll() {
     const f = state.find;
     if (!f.open || !f.matches.length) return;
@@ -911,6 +1327,73 @@
     }
     out += doc.slice(last);
     if (out !== doc) editor.replaceRange(0, doc.length, out, 0);
+  }
+
+  /** Replaces every match in all workspace files, writing directly to disk. */
+  async function replaceWorkspaceAll() {
+    const ws = state.ws;
+    if (!state.find.open || ws.scope !== 'workspace') return;
+    if (!state.find.query) return;
+    const replacement = els.replaceInput.value;
+    const dirtyTabs = state.tabs.filter(t => t.filePath && isDirty(t));
+    const dirtyPaths = dirtyTabs.map(t => t.filePath);
+    const dirtyInfo = dirtyTabs.length
+      ? '当前有 ' + dirtyTabs.length + ' 个文件有未保存的编辑，这些文件将被跳过。'
+      : '';
+    const ok = await window.api.ask({
+      title: '全目录替换',
+      message: '将在工作区所有 Markdown / 文本文件中替换匹配内容，并直接写入磁盘。',
+      detail: '匹配：' + state.find.query + ' → ' + (replacement || '（空）') + '。此操作无法在编辑器内整体撤销。' + dirtyInfo,
+      confirmLabel: '全部替换',
+      cancelLabel: '取消'
+    });
+    if (!ok) return;
+    const pattern = buildFindPattern();
+    ws.loading = true;
+    renderFindState();
+    let result;
+    try {
+      result = await window.api.replaceInDirectory({
+        root: state.workspaceRoot,
+        source: pattern.source,
+        flags: pattern.flags,
+        replacement,
+        exclude: dirtyPaths
+      });
+    } catch (err) {
+      result = { error: String((err && err.message) || err), changed: [], totalReplaced: 0, skipped: [], failed: [] };
+    }
+    ws.loading = false;
+    if (result.error) {
+      ws.error = result.error;
+      renderFindState();
+      return;
+    }
+    // Reload clean open tabs whose files changed on disk.
+    const changedByPath = new Map((result.changed || []).map(c => [c.path, c]));
+    for (const tab of state.tabs) {
+      const change = tab.filePath && changedByPath.get(tab.filePath);
+      if (!change || isDirty(tab)) continue;
+      try {
+        const disk = await window.api.readFile(tab.filePath);
+        tab.content = disk.content;
+        tab.savedContent = disk.content;
+        tab.dirty = false;
+        tab.mtimeMs = disk.mtimeMs;
+        await window.api.watchFile(tab.filePath, disk.mtimeMs);
+        if (activeTab() === tab) {
+          editor.setContent(disk.content);
+          renderOutline();
+          renderStatus();
+        }
+      } catch (_) {}
+    }
+    if (state.workspaceRoot) renderTree();
+    await runWorkspaceSearch();
+    const changed = (result.changed || []).length;
+    const failed = (result.failed || []).length;
+    renderSaveState('全目录替换：' + changed + ' 个文件，共 ' + (result.totalReplaced || 0) + ' 处'
+      + (failed ? '，' + failed + ' 个失败' : '') + (dirtyPaths.length ? '，跳过 ' + dirtyPaths.length + ' 个未保存文件' : ''));
   }
 
   /* ---------- Actions ---------- */
@@ -932,6 +1415,10 @@
           showPanel('files');
           els.app.classList.remove('sidebar-hidden');
           await renderTree();
+          if (state.find.open && state.ws.scope === 'workspace') {
+            state.ws.error = '';
+            scheduleWorkspaceSearch();
+          }
         }
         break;
       }
@@ -949,6 +1436,7 @@
       case 'undo': editor.undo(); break;
       case 'redo': editor.redo(); break;
       case 'find': openFind(false); break;
+      case 'findInWorkspace': openFind(false, 'workspace'); break;
       case 'replace': openFind(true); break;
       case 'bold': editor.toggleInline('**'); break;
       case 'italic': editor.toggleInline('*'); break;
@@ -1003,8 +1491,22 @@
   $('btn-find-close').addEventListener('click', closeFind);
   $('btn-find-prev').addEventListener('click', () => goToMatch(-1));
   $('btn-find-next').addEventListener('click', () => goToMatch(1));
-  $('btn-replace').addEventListener('click', replaceCurrent);
-  $('btn-replace-all').addEventListener('click', replaceAll);
+  $('btn-replace').addEventListener('click', onReplaceClick);
+  $('btn-replace-all').addEventListener('click', onReplaceAllClick);
+  if (els.btnFindScope) els.btnFindScope.addEventListener('click', toggleFindScope);
+
+  els.wsResults.addEventListener('click', (e) => {
+    const hitRow = e.target.closest('.ws-hit');
+    if (hitRow) {
+      openWorkspaceHit(Number(hitRow.dataset.flat));
+      return;
+    }
+    const fileRow = e.target.closest('.ws-file');
+    if (fileRow && fileRow.dataset.path) {
+      const file = state.ws.files.find(f => f.path === fileRow.dataset.path);
+      if (file && file.hits.length) openWorkspaceHit(file.hits[0]._flat);
+    }
+  });
 
   els.findInput.addEventListener('input', () => {
     state.find.query = els.findInput.value;
@@ -1092,6 +1594,11 @@
 
   document.addEventListener('keydown', (e) => {
     const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.altKey && e.key.toLowerCase() === 'f') {
+      e.preventDefault();
+      openFind(state.find.replaceMode, 'workspace');
+      return;
+    }
     if (mod && !e.altKey) {
       const key = e.key.toLowerCase();
       if (key === 'f') { e.preventDefault(); openFind(false); return; }
