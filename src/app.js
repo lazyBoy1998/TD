@@ -12,6 +12,8 @@
       confirm: async () => 1,
       notice: async () => {},
       readFile: async () => ({ content: '' }),
+      importImage: async () => [],
+      readClipboardImage: async () => null,
       writeFile: async () => ({ mtimeMs: Date.now() }),
       fileExists: async () => false,
       watchFile: async () => null,
@@ -82,6 +84,77 @@
   };
 
   const editor = new Editor(els.editor, onEditorChange);
+
+  /* ---------- Image import (paste / drop image files into the document) ---------- */
+
+  function bufferToBase64(buffer) {
+    const bytes = new Uint8Array(buffer);
+    let binary = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(binary);
+  }
+
+  function guessExt(name) {
+    const m = String(name || '').match(/\.([A-Za-z0-9]+)$/);
+    return m ? m[1].toLowerCase() : 'png';
+  }
+
+  /** Converts clipboard/dropped image files into IPC payloads (sandbox-safe). */
+  function filesToImagePayload(files) {
+    return Promise.all(files.map(async (file) => ({
+      name: file.name || 'image',
+      ext: guessExt(file.name),
+      data: bufferToBase64(await file.arrayBuffer())
+    })));
+  }
+
+  editor.onImageImport = async (files) => {
+    const tab = activeTab();
+    if (!tab || !tab.filePath) {
+      await window.api.notice({
+        title: '无法插入图片',
+        message: '请先保存文档，图片会复制到文档同目录的 assets 文件夹。'
+      });
+      return [];
+    }
+    try {
+      const payload = await filesToImagePayload(files);
+      return await window.api.importImage(tab.filePath, payload);
+    } catch (err) {
+      await window.api.notice({ title: '插入图片失败', message: String(err.message || err), type: 'error' });
+      return [];
+    }
+  };
+
+  /** Electron clipboard.readImage() fallback: copies a bitmap from the OS clipboard. */
+  editor.onClipboardImage = async () => {
+    const tab = activeTab();
+    if (!tab || !tab.filePath) return false;
+    const image = await window.api.readClipboardImage();
+    if (!image) return false;
+    try {
+      const results = await window.api.importImage(tab.filePath, [image]);
+      const images = (results || []).filter(Boolean);
+      if (!images.length) return true;
+      const snippet = images.map(r => '![' + (r.name || '') + '](' + r.path + ')').join('\n');
+      const offset = editor.globalCaretOffset();
+      const doc = editor.getContent();
+      const prefix = doc && offset > 0 && doc[offset - 1] !== '\n' ? '\n' : '';
+      const insertion = prefix + snippet + '\n';
+      editor.mutate('structural', () => {
+        editor.setContent(doc.slice(0, offset) + insertion + doc.slice(offset), { resetHistory: false });
+        editor.setGlobalCaret(offset + insertion.length);
+        editor.emitChange();
+      });
+      return true;
+    } catch (err) {
+      await window.api.notice({ title: '插入图片失败', message: String(err.message || err), type: 'error' });
+      return true;
+    }
+  };
 
   /* ---------- Path helpers (renderer has no Node path module) ---------- */
 

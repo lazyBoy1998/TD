@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, dialog, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, shell, clipboard } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
@@ -162,7 +162,17 @@ p { margin: 0 0 0.7em; }
 blockquote { border-left: 3px solid #d0d7e2; margin: 0.8em 0; padding: 0.2em 0 0.2em 14px; color: #5b606a; }
 ul, ol { padding-left: 1.6em; margin: 0.5em 0; }
 li { margin: 0.2em 0; }
-pre { background: #f4f5f7; border: 1px solid #e6e6e8; border-radius: 6px; padding: 10px 14px; white-space: pre-wrap; word-break: break-word; font: 9pt/1.6 Consolas, monospace; page-break-inside: avoid; }
+pre { background: #f4f5f7; border: 1px solid #e6e6e8; border-radius: 6px; padding: 10px 14px 10px 48px; white-space: pre-wrap; word-break: break-word; font: 9pt/1.6 Consolas, monospace; page-break-inside: avoid; }
+pre[data-line-numbers="true"] { counter-reset: codeline; position: relative; }
+pre[data-line-numbers="true"] > code { display: block; }
+pre[data-line-numbers="true"] > code::before { content: none; }
+pre[data-line-numbers="true"] > code .code-line { display: block; counter-increment: codeline; position: relative; }
+pre[data-line-numbers="true"] > code .code-line::before { content: counter(codeline); position: absolute; left: -34px; width: 24px; text-align: right; color: #a0a6b0; }
+.footnotes { margin-top: 1.4em; font-size: 0.92em; color: #5b606a; }
+.footnotes hr { margin-bottom: 0.6em; }
+.task-list-item { list-style: none; margin-left: -1.4em; }
+.task-list-item input { margin-right: 0.4em; }
+sup.footnote-ref { font-size: 0.75em; color: #2f7cf6; }
 code { font-family: Consolas, monospace; background: #f4f5f7; border-radius: 3px; padding: 0.1em 0.3em; font-size: 0.9em; }
 pre code { background: none; padding: 0; font-size: inherit; }
 .tok-keyword { color: #a626a4; font-weight: 600; }
@@ -469,6 +479,33 @@ function registerIpc() {
         if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1;
         return a.name.localeCompare(b.name, 'zh-CN', { numeric: true });
       });
+  });
+
+  ipcMain.handle('image:import', async (_, { docPath, payload }) => {
+    const imagesDir = path.join(path.dirname(docPath), 'assets');
+    await fs.promises.mkdir(imagesDir, { recursive: true });
+    const stamps = new Set();
+    for (const image of payload || []) {
+      const ext = image.ext || 'png';
+      let base = String(image.name || 'image').replace(/\.[^.]+$/, '') || 'image';
+      base = base.replace(/[\\/:*?\"<>|]+/g, '-').slice(0, 48);
+      let target = path.join(imagesDir, base + '.' + ext);
+      let n = 1;
+      while (stamps.has(target) || fs.existsSync(target)) {
+        target = path.join(imagesDir, base + '-' + (++n) + '.' + ext);
+      }
+      stamps.add(target);
+      await fs.promises.writeFile(target, Buffer.from(image.data || '', 'base64'));
+    }
+    return Array.from(stamps).map(p => ({
+      path: path.relative(path.dirname(docPath), p).replace(/\\/g, '/'),
+      name: path.basename(p)
+    }));
+  });
+  ipcMain.handle('image:readClipboard', async () => {
+    const image = clipboard.readImage();
+    if (!image || image.isEmpty()) return null;
+    return { ext: 'png', data: image.toPNG().toString('base64'), name: 'clipboard' };
   });
 
   ipcMain.handle('recent:get', () => recentFiles.slice());

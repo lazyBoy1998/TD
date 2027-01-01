@@ -455,12 +455,64 @@ button:hover { background: var(--bg-soft); }
   margin: 0.7em 0;
   font-family: var(--font-mono);
   font-size: 0.88em;
+  /* No wrapping keeps each source line exactly one row, so the gutter stays aligned. */
   line-height: 1.65;
-  white-space: pre-wrap;
+  white-space: pre;
+  overflow-x: auto;
   tab-size: 2;
+  margin-top: 0;
 }
 .block[data-type="code"] .md-mark { color: var(--syntax); }
 .block[data-type="code"] .md-code-line { display: inline; }
+
+/* Line-number gutter: a sibling decorator element, ignored by domToText() and caret math. */
+.block[data-type="code"] { padding-left: 46px; }
+.code-ln {
+  position: absolute;
+  left: 0;
+  top: 30px;
+  width: 34px;
+  padding-right: 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  font-family: var(--font-mono);
+  font-size: 0.82em;
+  line-height: 1.65;
+  color: var(--text-muted);
+  pointer-events: none;
+  user-select: none;
+}
+.code-ln-num { display: block; }
+
+/* Task list checkboxes are decorators; the literal "[ ]" marker is hidden but kept in DOM. */
+.md-task-box {
+  width: 13px;
+  height: 13px;
+  margin: 0 0.35em 0 0;
+  vertical-align: -1px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.md-task-line .md-mark::after { content: none; }
+.md-task-mark {
+  display: none;
+  font-size: 0;
+}
+
+.md-footnote-ref {
+  font-size: 0.72em;
+  color: var(--accent);
+  cursor: pointer;
+  vertical-align: super;
+}
+/* The superscript renders the footnote id from data-footnote-id while the literal
+   "[^id]" source sits in a collapsed md-mark span (exact round-trip); the marker is
+   revealed for direct editing once its block becomes active. */
+.md-footnote-ref .md-mark { font-size: 0; opacity: 0; }
+.md-footnote-ref::after { content: attr(data-footnote-id); }
+.block.active .md-footnote-ref .md-mark { font-size: 1em; opacity: 0.48; }
+.block.active .md-footnote-ref::after { content: none; }
 
 .code-toolbar {
   position: absolute;
@@ -470,6 +522,7 @@ button:hover { background: var(--bg-soft); }
   align-items: center;
   gap: 6px;
   font-family: var(--font-ui);
+  z-index: 2;
   font-size: 11px;
   user-select: none;
 }

@@ -10,9 +10,32 @@
  */
 window.MD = (function () {
   let baseDir = '';
+  let linkDefs = {};
 
   function setBaseDir(dir) {
     baseDir = dir || '';
+  }
+
+  /* ---------- Reference link / footnote definitions ---------- */
+
+  function setLinkDefs(defs) {
+    linkDefs = defs || {};
+  }
+
+  /** Scans block sources for `[id]: url` definitions (footnote defs are skipped). */
+  function collectLinkDefs(blocks) {
+    const defs = {};
+    for (const block of blocks) {
+      if (!block || !block.raw || block.type === 'code' || block.raw.indexOf(']:') === -1) continue;
+      for (const line of block.raw.split('\n')) {
+        const m = line.match(/^[ \t]*\[([^\[\]\n]+)\]:[ \t]*<?([^\s>]+)>?/);
+        if (!m) continue;
+        const id = m[1].trim().toLowerCase();
+        if (!id || id.startsWith('^')) continue;
+        if (!Object.prototype.hasOwnProperty.call(defs, id)) defs[id] = m[2];
+      }
+    }
+    return defs;
   }
 
   function escapeHtml(text) {
@@ -70,6 +93,40 @@ window.MD = (function () {
     return { label, url, end: p };
   }
 
+  /** Parses `[label][id]` / `[label][]` reference links; returns null when not a reference form. */
+  function parseRefLinkAt(text, bracketIndex) {
+    let depth = 1;
+    let i = bracketIndex + 1;
+    while (i < text.length && depth > 0) {
+      if (text[i] === '\\') { i += 2; continue; }
+      if (text[i] === '[') depth++;
+      else if (text[i] === ']') depth--;
+      i++;
+    }
+    if (depth !== 0 || text[i] !== '[') return null;
+    const label = text.slice(bracketIndex + 1, i - 1);
+    const close = text.indexOf(']', i + 1);
+    if (close === -1 || text.slice(i + 1, close).includes('[')) return null;
+    return { label, id: text.slice(i + 1, close), end: close + 1 };
+  }
+
+  /** Parses `[label][id]` / `[label][]` reference links; null when not a reference form. */
+  function parseRefLinkAt(text, bracketIndex) {
+    let depth = 1;
+    let i = bracketIndex + 1;
+    while (i < text.length && depth > 0) {
+      if (text[i] === '\\') { i += 2; continue; }
+      if (text[i] === '[') depth++;
+      else if (text[i] === ']') depth--;
+      i++;
+    }
+    if (depth !== 0 || text[i] !== '[') return null;
+    const label = text.slice(bracketIndex + 1, i - 1);
+    const close = text.indexOf(']', i + 1);
+    if (close === -1 || text.slice(i + 1, close).includes('[')) return null;
+    return { label, id: text.slice(i + 1, close), end: close + 1 };
+  }
+
   function tryWrapped(text, i, open, tag, inline) {
     if (!text.startsWith(open, i)) return null;
     const start = i + open.length;
@@ -119,6 +176,19 @@ window.MD = (function () {
         }
       }
 
+      if (ch === '[' && text[i + 1] === '^') {
+        const close = text.indexOf(']', i + 2);
+        if (close > i + 2 && text.slice(i + 2, close).trim()) {
+          const id = text.slice(i + 2, close).trim();
+          // Everything visible is a decorator; the literal "[^id]" stays in the hidden
+          // md-mark span so domToText() returns the original source unchanged.
+          out += '<sup class="md-footnote-ref" data-footnote-id="' + escapeHtml(id) + '">'
+            + '<span class="md-mark">[^' + escapeHtml(id) + ']</span></sup>';
+          i = close + 1;
+          continue;
+        }
+      }
+
       if (ch === '!' && text[i + 1] === '[') {
         const link = parseLinkAt(text, i + 1);
         if (link) {
@@ -142,6 +212,23 @@ window.MD = (function () {
             + mark('](' + link.url + ')');
           i = link.end;
           continue;
+        }
+      }
+
+      if (ch === '[') {
+        const ref = parseRefLinkAt(text, i);
+        if (ref) {
+          const defId = (ref.id || ref.label).trim().toLowerCase();
+          const defUrl = linkDefs[defId];
+          if (defUrl !== undefined) {
+            const href = escapeHtml(resolveAsset(defUrl));
+            out += mark('[')
+              + '<a class="md-link" href="' + href + '" data-url="' + escapeHtml(defUrl) + '">'
+              + escapeHtml(ref.label) + '</a>'
+              + mark('][' + ref.id + ']');
+            i = ref.end;
+            continue;
+          }
         }
       }
 
@@ -248,6 +335,34 @@ window.MD = (function () {
 
   function alignAttr(align) {
     return align ? ' style="text-align:' + align + '"' : '';
+  }
+
+  /* ---------- Task list / footnote helpers ---------- */
+
+  function isTaskListItem(rest) {
+    return /^\[[ xX]\](?=[ \t]|$)/.test(rest);
+  }
+
+  function isFootnoteDef(raw) {
+    return /^\[\^[^\]]+\]:/.test(String(raw || '').trim());
+  }
+
+  /** Returns sorted footnote ids referenced anywhere except inside code blocks. */
+  function collectFootnoteIds(blocks) {
+    const ids = [];
+    const seen = new Set();
+    for (const block of blocks) {
+      if (!block || !block.raw || block.type === 'code') continue;
+      const re = /\[\^([^\]]+)\]/g;
+      let m;
+      while ((m = re.exec(block.raw)) !== null) {
+        const id = m[1].trim();
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        ids.push(id);
+      }
+    }
+    return ids;
   }
 
   function parseBlocks(text) {
@@ -392,12 +507,17 @@ window.MD = (function () {
       const bodyLines = window.Highlight && window.Highlight.codeToLines
         ? window.Highlight.codeToLines(bodyText, lang)
         : bodyText.split('\n').map(escapeHtml);
-      return lines.map((line, idx) => {
+      const html = lines.map((line, idx) => {
         const isFence = idx === 0 || (hasClosing && idx === lines.length - 1);
         if (isFence) return mark(line);
         const body = bodyLines[idx - 1] !== undefined ? bodyLines[idx - 1] : escapeHtml(line);
         return '<span class="md-code-line">' + body + '</span>';
       }).join('<br>');
+      // Line numbers live in a sibling decorator element so they never enter domToText().
+      return html
+        + '<span class="code-ln" data-decorator="true" contenteditable="false" aria-hidden="true">'
+        + bodyLines.map((_, idx) => '<span class="code-ln-num">' + (idx + 1) + '</span>').join('')
+        + '</span>';
     }
 
     if (type === 'quote') {
@@ -415,9 +535,25 @@ window.MD = (function () {
         const m = line.match(linePattern);
         if (!m) return renderInline(line);
         const indent = m[1].replace(/\t/g, '  ').length;
-        return '<span class="md-list-line" style="--indent:' + Math.min(indent, 8) + '">'
-          + mark(m[1]) + renderInline(m[2]) + '</span>';
+        const task = type === 'ul' && isTaskListItem(m[2]);
+        let prefixHtml = mark(m[1]);
+        let restHtml = renderInline(m[2]);
+        if (task) {
+          // Checkbox is a non-text decorator; the source marker stays in an editable md-mark span.
+          restHtml = restHtml.replace(/^\[[ xX]\]/, '');
+          const checked = /^\[[xX]\]/.test(m[2]) ? ' checked' : '';
+          prefixHtml += '<input class="md-task-box" type="checkbox" data-task-box'
+            + ' data-decorator="true" contenteditable="false"' + checked + '>'
+            + '<span class="md-task-mark">' + escapeHtml(m[2].slice(0, 3)) + '</span>';
+        }
+        return '<span class="md-list-line' + (task ? ' md-task-line' : '') + '" style="--indent:'
+          + Math.min(indent, 8) + '">' + prefixHtml + restHtml + '</span>';
       }).join('<br>');
+    }
+
+    if (isFootnoteDef(raw)) {
+      const m = raw.match(/^(\[\^[^\]]+\]:[ \t]?)([\s\S]*)$/);
+      if (m) return mark(m[1]) + renderInline(m[2]);
     }
 
     return renderInline(raw);
@@ -426,14 +562,19 @@ window.MD = (function () {
   /** Convert a rendered block element back to exact Markdown source. */
   function domToText(root) {
     let out = '';
+    function isDecorator(node) {
+      return node.nodeType === Node.ELEMENT_NODE
+        && node.dataset && node.dataset.decorator === 'true';
+    }
     function walk(node) {
       if (node.nodeType === Node.TEXT_NODE) {
         out += node.nodeValue;
         return;
       }
       if (node.nodeType !== Node.ELEMENT_NODE) return;
-      // Non-text UI decorators (language switcher, copy button) never contribute source text.
-      if (node.dataset && node.dataset.decorator === 'true') return;
+      // Non-text UI decorators (language switcher, copy button, line numbers, checkboxes)
+      // never contribute source text.
+      if (isDecorator(node)) return;
       if (node.tagName === 'BR') {
         out += '\n';
         return;
@@ -441,9 +582,17 @@ window.MD = (function () {
       if (/^(DIV|P|LI|H[1-6]|PRE|BLOCKQUOTE|UL|OL)$/.test(node.tagName) && out && !out.endsWith('\n')) {
         out += '\n';
       }
-      for (const child of node.childNodes) walk(child);
+      for (const child of node.childNodes) {
+        // The checkbox decorator replaced the literal "[ ]" marker in the list source;
+        // its sibling md-task-mark span carries that source text instead.
+        if (child.nodeType === Node.ELEMENT_NODE && child.dataset && child.dataset.taskBox !== undefined) continue;
+        walk(child);
+      }
     }
-    for (const child of root.childNodes) walk(child);
+    for (const child of root.childNodes) {
+      if (child.nodeType === Node.ELEMENT_NODE && child.dataset && child.dataset.taskBox !== undefined) continue;
+      walk(child);
+    }
     return out;
   }
 
@@ -460,7 +609,7 @@ window.MD = (function () {
     const range = document.createRange();
     range.selectNodeContents(root);
     range.setEnd(caret.endContainer, caret.endOffset);
-    return domToText(range.cloneContents());
+    return domToText(range.cloneContents()).length;
   }
 
   function caretCharacterAt(root) {
@@ -484,6 +633,7 @@ window.MD = (function () {
     const parent = node.parentElement;
     if (!parent) return false;
     if (parent.classList.contains('md-img-label')) return true;
+    if (parent.classList.contains('md-task-mark')) return true;
     if (parent.classList.contains('md-mark')) {
       const block = parent.closest('.block');
       if (block && block.dataset.type === 'table') return true;
@@ -495,6 +645,9 @@ window.MD = (function () {
     return document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
       acceptNode(node) {
         if (node.nodeType === Node.ELEMENT_NODE && node.dataset && node.dataset.decorator === 'true') {
+          return NodeFilter.FILTER_REJECT;
+        }
+        if (node.nodeType === Node.ELEMENT_NODE && node.dataset && node.dataset.taskBox !== undefined) {
           return NodeFilter.FILTER_REJECT;
         }
         return NodeFilter.FILTER_ACCEPT;
@@ -573,12 +726,16 @@ window.MD = (function () {
     return renderInline(text)
       .replace(/<span class="md-mark">[\s\S]*?<\/span>/g, '')
       .replace(/<span class="md-img-label">[\s\S]*?<\/span>/g, '')
+      .replace(/<sup class="md-footnote-ref" data-footnote-id="([^"]*)">[\s\S]*?<\/sup>/g, '<sup class="footnote-ref">$1</sup>')
       .replace(/ data-url="[^"]*"/g, '');
   }
 
   /** Render a full Markdown document to static semantic HTML for PDF printing. */
   function renderDocumentHtml(markdown) {
-    return parseBlocks(markdown).map(block => {
+    const blocks = parseBlocks(markdown);
+    setLinkDefs(collectLinkDefs(blocks));
+    const footnotes = [];
+    const bodyHtml = blocks.map(block => {
       const lines = block.raw.split('\n');
       switch (block.type) {
         case 'heading': {
@@ -597,9 +754,10 @@ window.MD = (function () {
             && /^[ \t]*(`{3,}|~{3,})[ \t]*$/.test(lines[lines.length - 1]);
           const content = lines.slice(1, hasClosing ? -1 : undefined).join('\n');
           const body = window.Highlight
-            ? window.Highlight.codeToHtml(content, lang)
-            : escapeHtml(content);
-          return '<pre><code class="lang-' + escapeHtml(lang) + '">' + body + '</code></pre>';
+            ? window.Highlight.codeToLines(content, lang).map(l => '<span class="code-line">' + l + '</span>').join('')
+            : content.split('\n').map(l => '<span class="code-line">' + escapeHtml(l) + '</span>').join('');
+          return '<pre class="code-ln-pre" data-line-numbers="true"><code class="lang-'
+            + escapeHtml(lang) + '">' + body + '</code></pre>';
         }
         case 'quote': {
           const inner = lines.map(line => {
@@ -614,7 +772,15 @@ window.MD = (function () {
             const m = line.match(/^[ \t]*(?:[-*+]|\d+[.)])[ \t]+(.*)$/);
             const indent = (line.match(/^[ \t]*/) || [''])[0].replace(/\t/g, '  ').length;
             const style = indent ? ' style="margin-left:' + Math.min(indent, 8) + 'em"' : '';
-            return '<li' + style + '>' + renderPlainInline(m ? m[1] : line) + '</li>';
+            let content = m ? m[1] : line;
+            const itemClass = [];
+            if (block.type === 'ul' && isTaskListItem(content)) {
+              const checked = /^\[[xX]\]/.test(content);
+              itemClass.push('task-list-item');
+              content = '<input type="checkbox" disabled' + (checked ? ' checked' : '') + '> ' + content.slice(3).replace(/^ /, '');
+            }
+            const cls = itemClass.length ? ' class="' + itemClass.join(' ') + '"' : '';
+            return '<li' + cls + style + '>' + renderPlainInline(content) + '</li>';
           }).join('');
           return '<' + block.type + '>' + items + '</' + block.type + '>';
         }
@@ -629,14 +795,34 @@ window.MD = (function () {
           ).join('');
           return '<table><thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody></table>';
         }
-        default:
+        default: {
+          if (isFootnoteDef(block.raw)) {
+            const fm = block.raw.match(/^\[\^([^\]]+)\]:[ \t]?([\s\S]*)$/);
+            if (fm) footnotes.push({ id: fm[1].trim(), text: fm[2] });
+            return '';
+          }
           return '<p>' + renderPlainInline(block.raw).replace(/\n/g, '<br>') + '</p>';
+        }
       }
     }).join('\n');
+
+    if (!footnotes.length) return bodyHtml;
+    const order = collectFootnoteIds(blocks);
+    const byId = new Map(footnotes.map(f => [f.id, f.text]));
+    const ordered = order.filter(id => byId.has(id)).map(id => ({ id, text: byId.get(id) }))
+      .concat(footnotes.filter(f => !order.includes(f.id)));
+    const listHtml = ordered.map((f, i) =>
+      '<li id="fn-' + escapeHtml(f.id) + '">' + renderPlainInline(f.text) + '</li>').join('');
+    return bodyHtml + '\n<section class="footnotes"><hr><ol>' + listHtml + '</ol></section>';
   }
 
   return {
     setBaseDir,
+    setLinkDefs,
+    collectLinkDefs,
+    collectFootnoteIds,
+    isFootnoteDef,
+    isTaskListItem,
     escapeHtml,
     renderInline,
     renderPlainInline,

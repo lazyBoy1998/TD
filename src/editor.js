@@ -37,9 +37,15 @@ window.Editor = class Editor {
     this.invalidateContentCache();
     this.blocks = MD.parseBlocks(text);
     if (this.blocks.length === 0) this.blocks.push({ type: 'blank', raw: '' });
+    this.refreshLinkDefs();
     this.renderAll();
     this.updateActiveBlock();
     if (!options || options.resetHistory !== false) this.resetHistory();
+  }
+
+  /** Keeps the reference-link registry in sync with `[id]: url` definitions. */
+  refreshLinkDefs() {
+    MD.setLinkDefs(MD.collectLinkDefs(this.blocks));
   }
 
   /** Cached serialization: recomputed only after a content mutation. */
@@ -141,7 +147,10 @@ window.Editor = class Editor {
       : { blocks: this.blocks.slice(), caret: this.globalCaretOffset() };
     this.invalidateContentCache();
     const result = fn();
-    if (!this.blocksEqual(before.blocks, this.blocks)) this.pushUndo(before, kind);
+    if (!this.blocksEqual(before.blocks, this.blocks)) {
+      this.refreshLinkDefs();
+      this.pushUndo(before, kind);
+    }
     return result;
   }
 
@@ -149,6 +158,7 @@ window.Editor = class Editor {
     const previous = this.blocks.slice();
     this.invalidateContentCache();
     this.blocks = snapshot.blocks.slice();
+    this.refreshLinkDefs();
     this.renderDiff(previous, this.blocks);
     this.updateActiveBlock();
     this.setGlobalCaret(Math.min(snapshot.caret, this.getContent().length));
@@ -364,6 +374,7 @@ window.Editor = class Editor {
   replaceBlock(index, raw) {
     const block = this.makeBlock(raw);
     this.blocks[index] = block;
+    this.refreshLinkDefs();
     this.renderBlock(index);
     return block.type;
   }
@@ -580,6 +591,12 @@ window.Editor = class Editor {
 
     this.root.addEventListener('keydown', (e) => this.handleKeyDown(e));
     this.root.addEventListener('paste', (e) => this.handlePaste(e));
+    this.root.addEventListener('drop', (e) => this.handleDrop(e));
+    this.root.addEventListener('dragover', (e) => {
+      if (e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') !== -1) {
+        e.preventDefault();
+      }
+    });
     this.root.addEventListener('click', (e) => this.handleClick(e));
     this.root.addEventListener('change', (e) => this.handleLanguageChange(e));
     this.root.addEventListener('focusin', () => this.updateActiveBlock());
@@ -643,6 +660,8 @@ window.Editor = class Editor {
       if (key === 'y' || (key === 'z' && e.shiftKey)) { e.preventDefault(); this.redo(); return; }
     }
 
+    if (this.handleInlineShortcut(e)) return;
+
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       this.mutate('structural', () => this.handleEnter());
@@ -656,7 +675,7 @@ window.Editor = class Editor {
     }
     if (e.key === 'Tab') {
       e.preventDefault();
-      this.mutate('structural', () => this.handleTab());
+      this.mutate('structural', () => this.handleTab(e.shiftKey));
       return;
     }
     if (e.key === ' ' && !mod && !e.altKey) {
@@ -671,11 +690,34 @@ window.Editor = class Editor {
 
   setBlocksAndCaret(blocks, targetIndex, targetOffset) {
     this.blocks = blocks.length ? blocks : [{ type: 'blank', raw: '' }];
+    this.refreshLinkDefs();
     this.renderAll();
     const el = this.root.children[Math.min(targetIndex, this.blocks.length - 1)];
     if (el) MD.setCaretOffset(el, Math.max(0, targetOffset));
     this.updateActiveBlock();
     this.emitChange();
+  }
+
+  /** Wraps a selection with paired markers when the user types an opening delimiter. */
+  handleInlineShortcut(e) {
+    if (e.ctrlKey || e.metaKey || e.altKey) return false;
+    const pairs = {
+      '*': ['**', '**'],
+      '`': ['`', '`'],
+      '~': ['~~', '~~'],
+      '[': ['[', ']'],
+      '(': ['(', ')']
+    };
+    const pair = pairs[e.key];
+    if (!pair) return false;
+    const bounds = this.globalSelectionBounds();
+    if (!bounds || bounds.start >= bounds.end) return false;
+    e.preventDefault();
+    const doc = this.getContent();
+    const inner = doc.slice(bounds.start, bounds.end);
+    const replacement = pair[0] + inner + pair[1];
+    this.replaceRange(bounds.start, bounds.end, replacement, bounds.start + replacement.length);
+    return true;
   }
 
   handleEnter() {
@@ -695,7 +737,8 @@ window.Editor = class Editor {
     const before = raw.slice(0, offset);
     const after = raw.slice(offset);
 
-    // Code block: Enter inside inserts a newline; Enter at the closing fence exits.
+    // Code block: Enter inside inserts a newline and keeps the current indentation;
+    // Enter at the closing fence exits.
     if (block.type === 'code') {
       const lines = raw.split('\n');
       const lastLine = lines[lines.length - 1];
@@ -708,10 +751,14 @@ window.Editor = class Editor {
         this.updateActiveBlock();
         this.emitChange();
       } else {
-        const nextRaw = before + '\n' + after;
+        const lineStart = before.lastIndexOf('\n') + 1;
+        const lineBefore = before.slice(lineStart);
+        const indent = (lineBefore.match(/^[ \t]*/) || [''])[0];
+        const nextRaw = before + '\n' + indent + after;
+        const caret = offset + 1 + indent.length;
         this.blocks[idx] = { ...block, raw: nextRaw };
         this.renderBlock(idx);
-        MD.setCaretOffset(this.root.children[idx], offset + 1);
+        MD.setCaretOffset(this.root.children[idx], caret);
         this.updateActiveBlock();
         this.emitChange();
       }
@@ -911,14 +958,28 @@ window.Editor = class Editor {
     this.setBlocksAndCaret(blocks, idx, currentRaw.length + separator.length);
   }
 
-  handleTab() {
+  handleTab(shift) {
     const el = this.activeBlockEl();
     if (!el) return;
     const idx = this.blockIndex(el);
     const raw = this.readRaw(el, this.blocks[idx]);
     const offset = MD.getCaretOffset(el);
 
+    if (this.blocks[idx].type === 'code') {
+      this.shiftCodeLines(idx, raw, offset, !!shift);
+      return;
+    }
+
     if (this.blocks[idx].type === 'table') {
+      if (shift) {
+        const lineStart = raw.lastIndexOf('\n', Math.max(0, offset - 1)) + 1;
+        const prevPipe = raw.lastIndexOf('|', Math.max(lineStart, offset - 2));
+        if (prevPipe !== -1 && prevPipe >= lineStart) {
+          MD.setCaretOffset(el, prevPipe + 1);
+          this.updateActiveBlock();
+        }
+        return;
+      }
       const lineStart = raw.lastIndexOf('\n', Math.max(0, offset - 1)) + 1;
       const lineEnd = raw.indexOf('\n', offset) === -1 ? raw.length : raw.indexOf('\n', offset);
       const currentLine = raw.slice(lineStart, lineEnd);
@@ -952,6 +1013,31 @@ window.Editor = class Editor {
     const nextRaw = raw.slice(0, offset) + '  ' + raw.slice(offset);
     this.replaceBlock(idx, nextRaw);
     MD.setCaretOffset(this.root.children[idx], offset + 2);
+    this.updateActiveBlock();
+    this.emitChange();
+  }
+
+  /** Tab indents the current code line (or selection block); Shift+Tab unindents it. */
+  shiftCodeLines(idx, raw, offset, unindent) {
+    const lines = raw.split('\n');
+    const lineIndex = raw.slice(0, offset).split('\n').length - 1;
+    const target = lines[lineIndex];
+    if (target === undefined) return;
+    if (!unindent) {
+      lines[lineIndex] = '  ' + target;
+    } else if (target.startsWith('  ')) {
+      lines[lineIndex] = target.slice(2);
+    } else if (target.startsWith('\t')) {
+      lines[lineIndex] = target.slice(1);
+    } else if (target.startsWith(' ')) {
+      lines[lineIndex] = target.slice(1);
+    }
+    const nextRaw = lines.join('\n');
+    if (nextRaw === raw) return;
+    const delta = (lines[lineIndex].length - target.length);
+    this.blocks[idx] = this.makeBlock(nextRaw);
+    this.renderBlock(idx);
+    MD.setCaretOffset(this.root.children[idx], Math.max(0, offset + (unindent ? Math.min(0, delta) : 2)));
     this.updateActiveBlock();
     this.emitChange();
   }
@@ -992,9 +1078,20 @@ window.Editor = class Editor {
   }
 
   handlePaste(e) {
+    const cd = e.clipboardData || window.clipboardData;
+    const files = cd && cd.files ? Array.from(cd.files).filter(f => /^image\//i.test(f.type)) : [];
+    if (files.length) {
+      e.preventDefault();
+      this.importImages(files);
+      return;
+    }
     e.preventDefault();
-    const text = (e.clipboardData || window.clipboardData).getData('text/plain').replace(/\r\n/g, '\n');
-    if (!text) return;
+    const text = (cd ? cd.getData('text/plain') : '').replace(/\r\n/g, '\n');
+    if (!text) {
+      // Some sources put only a bitmap on the clipboard: ask the OS clipboard.
+      if (this.onClipboardImage) this.onClipboardImage();
+      return;
+    }
     this.mutate('structural', () => {
       const offset = this.globalCaretOffset();
       const doc = this.getContent();
@@ -1003,6 +1100,35 @@ window.Editor = class Editor {
       this.setGlobalCaret(offset + text.length);
       this.emitChange();
     });
+  }
+
+  /** Imports image files through the app-provided handler and inserts Markdown at the caret. */
+  importImages(files) {
+    if (!this.onImageImport) return;
+    Promise.resolve(this.onImageImport(files)).then(results => {
+      const images = (results || []).filter(Boolean);
+      if (!images.length) return;
+      const snippet = images.map(r => '![' + (r.name || '') + '](' + r.path + ')').join('\n');
+      const offset = this.globalCaretOffset();
+      const doc = this.getContent();
+      const prefix = doc && offset > 0 && doc[offset - 1] !== '\n' ? '\n' : '';
+      const insertion = prefix + snippet + '\n';
+      const next = doc.slice(0, offset) + insertion + doc.slice(offset);
+      this.mutate('structural', () => {
+        this.setContent(next, { resetHistory: false });
+        this.setGlobalCaret(offset + insertion.length);
+        this.emitChange();
+      });
+    });
+  }
+
+  handleDrop(e) {
+    const dt = e.dataTransfer;
+    if (!dt || !dt.files || !dt.files.length) return;
+    const files = Array.from(dt.files).filter(f => /^image\//i.test(f.type));
+    if (!files.length) return;
+    e.preventDefault();
+    this.importImages(files);
   }
 
   handleLanguageChange(e) {
@@ -1070,6 +1196,8 @@ window.Editor = class Editor {
 
   handleClick(e) {
     if (this.handleCopyCode(e)) return;
+    if (this.handleTaskToggle(e)) return;
+    if (this.handleFootnoteClick(e)) return;
     const link = e.target.closest && e.target.closest('a.md-link');
     if (!link) return;
     e.preventDefault();
@@ -1078,5 +1206,59 @@ window.Editor = class Editor {
       if (window.api && url) window.api.openExternal(url);
     }
     this.updateActiveBlock();
+  }
+
+  /** Toggles a task-list checkbox by rewriting the source marker and pushing an undo step. */
+  handleTaskToggle(e) {
+    const box = e.target && e.target.closest ? e.target.closest('[data-task-box]') : null;
+    if (!box) return false;
+    e.preventDefault();
+    const blockEl = box.closest('.block');
+    const idx = blockEl ? this.blockIndex(blockEl) : -1;
+    if (idx < 0) return true;
+    const boxes = Array.prototype.slice.call(blockEl.querySelectorAll('[data-task-box]'));
+    const boxIndex = boxes.indexOf(box);
+    const lines = this.blocks[idx].raw.split('\n');
+    let seen = 0;
+    let targetLine = -1;
+    for (let i = 0; i < lines.length; i++) {
+      const m = lines[i].match(/^([ \t]*[-*+][ \t]+)\[([ xX])\](?=[ \t]|$)/);
+      if (!m) continue;
+      if (seen === boxIndex) { targetLine = i; break; }
+      seen++;
+    }
+    if (targetLine === -1) return true;
+    const m = lines[targetLine].match(/^([ \t]*[-*+][ \t]+)\[([ xX])\](?=[ \t]|$)/);
+    lines[targetLine] = m[1] + (m[2] === ' ' ? '[x]' : '[ ]') + lines[targetLine].slice(m[0].length);
+    const nextRaw = lines.join('\n');
+    if (nextRaw === this.blocks[idx].raw) return true;
+    this.mutate('structural', () => {
+      this.replaceBlock(idx, nextRaw);
+      this.updateActiveBlock();
+      this.emitChange();
+    });
+    return true;
+  }
+
+  /** Footnote reference: jumps to its `[^id]: ...` definition block when one exists. */
+  handleFootnoteClick(e) {
+    const ref = e.target && e.target.closest ? e.target.closest('.md-footnote-ref') : null;
+    if (!ref) return false;
+    e.preventDefault();
+    const id = (ref.dataset.footnoteId || '').trim();
+    if (!id) return true;
+    for (let i = 0; i < this.blocks.length; i++) {
+      const raw = this.blocks[i].raw;
+      if (raw.startsWith('[^' + id + ']:') || raw.includes('\n[^' + id + ']:')) {
+        const el = this.root.children[i];
+        if (el) {
+          el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          MD.setCaretOffset(el, this.prefixLength(this.blocks[i]));
+          this.updateActiveBlock();
+        }
+        break;
+      }
+    }
+    return true;
   }
 };
