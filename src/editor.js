@@ -11,20 +11,179 @@ window.Editor = class Editor {
     this.onChange = onChange || (() => {});
     this.blocks = [{ type: 'blank', raw: '' }];
     this.isComposing = false;
+    this.undoStack = [];
+    this.redoStack = [];
+    this.lastEditKind = null;
+    this.lastEditTime = 0;
+    this.historyLimit = 200;
+    this.historyCharBudget = 4 * 1024 * 1024;
+    this.historyChars = 0;
+    this._contentCache = '';
+    this._cacheValid = false;
     this.bindEvents();
   }
 
   /* ---------- Public API ---------- */
 
-  setContent(text) {
+  setContent(text, options) {
+    this.invalidateContentCache();
     this.blocks = MD.parseBlocks(text);
     if (this.blocks.length === 0) this.blocks.push({ type: 'blank', raw: '' });
     this.renderAll();
     this.updateActiveBlock();
+    if (!options || options.resetHistory !== false) this.resetHistory();
   }
 
+  /** Cached serialization: recomputed only after a content mutation. */
   getContent() {
-    return MD.serializeBlocks(this.blocks);
+    if (this._cacheValid) return this._contentCache;
+    this._contentCache = MD.serializeBlocks(this.blocks);
+    this._cacheValid = true;
+    return this._contentCache;
+  }
+
+  invalidateContentCache() {
+    this._cacheValid = false;
+    this._contentCache = '';
+  }
+
+  /* ---------- History (structurally shared block snapshots) ---------- */
+
+  canUndo() {
+    return this.undoStack.length > 0;
+  }
+
+  canRedo() {
+    return this.redoStack.length > 0;
+  }
+
+  resetHistory() {
+    this.undoStack.length = 0;
+    this.redoStack.length = 0;
+    this.historyChars = 0;
+    this.lastEditKind = null;
+    this.lastEditTime = 0;
+  }
+
+  /** Snapshot stores a shallow copy of block references: unchanged block
+   *  objects (and their source strings) are shared across snapshots. */
+  makeSnapshot(blocks, caret, prevBlocks) {
+    return { blocks: blocks.slice(), caret, size: this.estimateNewChars(blocks, prevBlocks) };
+  }
+
+  snapshotText(snapshot) {
+    return MD.serializeBlocks(snapshot.blocks);
+  }
+
+  /** Keeps both stacks within entry count and newly allocated character budget. */
+  trimHistory() {
+    while (this.historyChars > this.historyCharBudget || this.undoStack.length > this.historyLimit) {
+      if (this.undoStack.length > 1) {
+        this.historyChars -= this.undoStack.shift().size;
+      } else if (this.redoStack.length) {
+        this.historyChars -= this.redoStack.shift().size;
+      } else {
+        break;
+      }
+    }
+  }
+
+  pushUndo(before, kind) {
+    const now = Date.now();
+    const coalesce = kind === 'typing'
+      && this.lastEditKind === 'typing'
+      && now - this.lastEditTime < 700
+      && this.undoStack.length > 0;
+    if (!coalesce) {
+      const prev = this.undoStack.length ? this.undoStack[this.undoStack.length - 1].blocks : null;
+      const size = this.estimateNewChars(before.blocks, prev);
+      this.undoStack.push({ blocks: before.blocks, caret: before.caret, size });
+      this.historyChars += size;
+      for (const snap of this.redoStack) this.historyChars += snap.size;
+      this.redoStack.length = 0;
+      this.trimHistory();
+    }
+    this.lastEditKind = kind;
+    this.lastEditTime = now;
+  }
+
+  estimateNewChars(blocks, prev) {
+    if (!prev) return 0; // baseline snapshot shares its blocks with all descendants
+    let size = 0;
+    const prevLen = prev.length;
+    const shared = Math.min(blocks.length, prevLen);
+    for (let i = 0; i < shared; i++) if (blocks[i] !== prev[i]) size += blocks[i].raw.length;
+    for (let i = shared; i < blocks.length; i++) size += blocks[i].raw.length;
+    return size;
+  }
+
+  blocksEqual(a, b) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      const x = a[i], y = b[i];
+      if (x !== y && (x.raw !== y.raw || x.type !== y.type || x.level !== y.level)) return false;
+    }
+    return true;
+  }
+
+  /** Executes a mutation and records the pre-mutation state only if blocks changed. */
+  mutate(kind, fn, captureBefore) {
+    const before = captureBefore
+      ? captureBefore()
+      : { blocks: this.blocks.slice(), caret: this.globalCaretOffset() };
+    this.invalidateContentCache();
+    const result = fn();
+    if (!this.blocksEqual(before.blocks, this.blocks)) this.pushUndo(before, kind);
+    return result;
+  }
+
+  restoreSnapshot(snapshot) {
+    const previous = this.blocks.slice();
+    this.invalidateContentCache();
+    this.blocks = snapshot.blocks.slice();
+    this.renderDiff(previous, this.blocks);
+    this.updateActiveBlock();
+    this.setGlobalCaret(Math.min(snapshot.caret, this.getContent().length));
+    this.lastEditKind = 'history';
+    this.emitChange();
+  }
+
+  undo() {
+    if (!this.undoStack.length) return false;
+    const previous = this.undoStack.pop();
+    this.historyChars -= previous.size;
+    const current = this.makeSnapshot(this.blocks, this.globalCaretOffset(), previous.blocks);
+    this.redoStack.push(current);
+    this.historyChars += current.size;
+    this.trimHistory();
+    this.restoreSnapshot(previous);
+    return true;
+  }
+
+  redo() {
+    if (!this.redoStack.length) return false;
+    const next = this.redoStack.pop();
+    this.historyChars -= next.size;
+    const current = this.makeSnapshot(this.blocks, this.globalCaretOffset(), next.blocks);
+    this.undoStack.push(current);
+    this.historyChars += current.size;
+    this.trimHistory();
+    this.restoreSnapshot(next);
+    return true;
+  }
+
+  replaceRange(start, end, replacement, caret) {
+    const doc = this.getContent();
+    const from = Math.max(0, Math.min(start, doc.length));
+    const to = Math.max(from, Math.min(end, doc.length));
+    const next = doc.slice(0, from) + replacement + doc.slice(to);
+    if (next === doc) return false;
+    this.mutate('structural', () => {
+      this.setContent(next, { resetHistory: false });
+      this.setGlobalCaret(caret === undefined ? from + replacement.length : caret);
+    });
+    this.emitChange();
+    return true;
   }
 
   getStats() {
@@ -65,55 +224,96 @@ window.Editor = class Editor {
   }
 
   toggleInline(marker, placeholder) {
-    const el = this.activeBlockEl();
-    if (!el) return;
-    const idx = this.blockIndex(el);
-    const raw = this.readRaw(el, this.blocks[idx]);
-    const bounds = this.selectionBounds(el);
+    this.mutate('structural', () => {
+      const el = this.activeBlockEl();
+      if (!el) return;
+      const idx = this.blockIndex(el);
+      const raw = this.readRaw(el, this.blocks[idx]);
+      const bounds = this.selectionBounds(el);
 
-    let start = bounds.start;
-    let end = bounds.end;
-    let inner = raw.slice(start, end);
-    if (!inner && placeholder) inner = placeholder;
+      let start = bounds.start;
+      let end = bounds.end;
+      let inner = raw.slice(start, end);
+      if (!inner && placeholder) inner = placeholder;
 
-    const nextRaw = raw.slice(0, start) + marker + inner + marker + raw.slice(end);
-    this.replaceBlock(idx, nextRaw);
-    const caret = start + marker.length + inner.length + (placeholder ? 0 : marker.length);
-    MD.setCaretOffset(this.root.children[idx], caret);
-    this.updateActiveBlock();
-    this.emitChange();
+      const nextRaw = raw.slice(0, start) + marker + inner + marker + raw.slice(end);
+      this.replaceBlock(idx, nextRaw);
+      const caret = start + marker.length + inner.length + (placeholder ? 0 : marker.length);
+      MD.setCaretOffset(this.root.children[idx], caret);
+      this.updateActiveBlock();
+      this.emitChange();
+    });
   }
 
   insertLink() {
-    const el = this.activeBlockEl();
-    if (!el) return;
-    const idx = this.blockIndex(el);
-    const raw = this.readRaw(el, this.blocks[idx]);
-    const bounds = this.selectionBounds(el);
-    const label = raw.slice(bounds.start, bounds.end) || '链接文字';
-    const snippet = '[' + label + '](https://)';
-    const nextRaw = raw.slice(0, bounds.start) + snippet + raw.slice(bounds.end);
-    this.replaceBlock(idx, nextRaw);
-    // Place caret inside the URL parentheses.
-    MD.setCaretOffset(this.root.children[idx], bounds.start + snippet.length - 1);
-    this.updateActiveBlock();
-    this.emitChange();
+    this.mutate('structural', () => {
+      const el = this.activeBlockEl();
+      if (!el) return;
+      const idx = this.blockIndex(el);
+      const raw = this.readRaw(el, this.blocks[idx]);
+      const bounds = this.selectionBounds(el);
+      const label = raw.slice(bounds.start, bounds.end) || '链接文字';
+      const snippet = '[' + label + '](https://)';
+      const nextRaw = raw.slice(0, bounds.start) + snippet + raw.slice(bounds.end);
+      this.replaceBlock(idx, nextRaw);
+      // Place caret inside the URL parentheses.
+      MD.setCaretOffset(this.root.children[idx], bounds.start + snippet.length - 1);
+      this.updateActiveBlock();
+      this.emitChange();
+    });
   }
 
   /* ---------- DOM helpers ---------- */
 
+  createBlockEl(block, index) {
+    const el = document.createElement('div');
+    el.className = 'block';
+    el.dataset.index = String(index);
+    el.dataset.type = block.type;
+    if (block.level) el.dataset.level = String(block.level);
+    el.innerHTML = MD.renderBlockInner(block.raw, block.type);
+    return el;
+  }
+
   renderAll() {
-    this.root.innerHTML = this.blocks
-      .map((b, i) => '<div class="block" data-index="' + i + '" data-type="' + b.type + '"'
-        + (b.level ? ' data-level="' + b.level + '"' : '') + '>'
-        + MD.renderBlockInner(b.raw, b.type) + '</div>')
-      .join('');
+    const frag = document.createDocumentFragment();
+    this.blocks.forEach((b, i) => frag.appendChild(this.createBlockEl(b, i)));
+    this.root.innerHTML = '';
+    this.root.appendChild(frag);
+  }
+
+  /** Reuses unchanged block DOM nodes; rebuilds only the changed middle span. */
+  renderDiff(prevBlocks, nextBlocks) {
+    const minLen = Math.min(prevBlocks.length, nextBlocks.length);
+    let start = 0;
+    while (start < minLen && this.sameBlockDom(prevBlocks[start], nextBlocks[start])) start++;
+    let endPrev = prevBlocks.length;
+    let endNext = nextBlocks.length;
+    while (endPrev > start && endNext > start && this.sameBlockDom(prevBlocks[endPrev - 1], nextBlocks[endNext - 1])) {
+      endPrev--;
+      endNext--;
+    }
+    const children = this.root.children;
+    const anchor = children[endPrev] || null;
+    const oldNodes = Array.prototype.slice.call(children, start, endPrev);
+    const frag = document.createDocumentFragment();
+    for (let i = start; i < endNext; i++) frag.appendChild(this.createBlockEl(nextBlocks[i], i));
+    for (const old of oldNodes) {
+      if (old.parentNode) old.parentNode.removeChild(old);
+    }
+    this.root.insertBefore(frag, anchor);
+    for (let i = 0; i < nextBlocks.length; i++) this.root.children[i].dataset.index = String(i);
+  }
+
+  sameBlockDom(a, b) {
+    return a.raw === b.raw && a.type === b.type && a.level === b.level;
   }
 
   renderBlock(index) {
     const el = this.root.children[index];
     const block = this.blocks[index];
     if (!el || !block) return;
+    el.dataset.index = String(index);
     el.dataset.type = block.type;
     if (block.level) el.dataset.level = block.level;
     else delete el.dataset.level;
@@ -185,6 +385,91 @@ window.Editor = class Editor {
     };
   }
 
+  /* ---------- Find-result highlighting (text-preserving DOM wrappers) ---------- */
+
+  blockSegments(el) {
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    const segments = [];
+    let node;
+    while ((node = walker.nextNode())) {
+      if (node.nodeType === Node.TEXT_NODE) segments.push({ node, len: node.nodeValue.length });
+      else if (node.tagName === 'BR') segments.push({ node, len: 1 });
+    }
+    return segments;
+  }
+
+  clearHighlights() {
+    const marks = this.root.querySelectorAll('mark.find-hit');
+    if (!marks.length) return;
+    const hadFocus = this.root.contains(document.activeElement);
+    const caret = hadFocus ? this.globalCaretOffset() : 0;
+    for (const mark of marks) {
+      const parent = mark.parentNode;
+      while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
+      parent.removeChild(mark);
+    }
+    this.root.normalize();
+    if (hadFocus) this.setGlobalCaret(Math.min(caret, this.getContent().length));
+  }
+
+  wrapTextRange(node, from, to, active) {
+    let target = node;
+    if (to < target.nodeValue.length) target.splitText(to);
+    if (from > 0) target = target.splitText(from);
+    const mark = document.createElement('mark');
+    mark.className = active ? 'find-hit active' : 'find-hit';
+    target.parentNode.insertBefore(mark, target);
+    mark.appendChild(target);
+  }
+
+  highlightBlock(el, ranges, activeIndex) {
+    let pos = 0;
+    for (const seg of this.blockSegments(el)) {
+      const segStart = pos;
+      const segEnd = pos + seg.len;
+      pos = segEnd;
+      if (seg.node.nodeType !== Node.TEXT_NODE || seg.len === 0) continue;
+      const hits = ranges
+        .filter(r => r.end > segStart && r.start < segEnd)
+        .map(r => ({
+          from: Math.max(0, r.start - segStart),
+          to: Math.min(seg.len, r.end - segStart),
+          active: r.idx === activeIndex
+        }))
+        .filter(r => r.to > r.from)
+        .sort((a, b) => b.from - a.from);
+      for (const hit of hits) this.wrapTextRange(seg.node, hit.from, hit.to, hit.active);
+    }
+  }
+
+  /** matches: [{ start, end }] in serialized document offsets. */
+  highlightMatches(matches, activeIndex) {
+    const hadFocus = this.root.contains(document.activeElement);
+    const caret = hadFocus ? this.globalCaretOffset() : 0;
+    this.clearHighlights();
+    if (!matches || !matches.length) return;
+    let blockStart = 0;
+    for (let i = 0; i < this.blocks.length; i++) {
+      const blockEnd = blockStart + this.blocks[i].raw.length;
+      const el = this.root.children[i];
+      const ranges = [];
+      matches.forEach((m, idx) => {
+        if (m.end > m.start && m.start < blockEnd && m.end > blockStart) {
+          ranges.push({
+            start: m.start - blockStart,
+            end: Math.min(m.end, blockEnd) - blockStart,
+            idx
+          });
+        }
+      });
+      if (ranges.length && el) this.highlightBlock(el, ranges, activeIndex);
+      blockStart = blockEnd + 1;
+    }
+    if (hadFocus) this.setGlobalCaret(Math.min(caret, this.getContent().length));
+    const active = this.root.querySelector('mark.find-hit.active');
+    if (active && active.scrollIntoView) active.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+
   tableRowTemplate(cols) {
     return '|' + '  |'.repeat(Math.max(1, cols || 1));
   }
@@ -217,6 +502,7 @@ window.Editor = class Editor {
   }
 
   emitChange() {
+    this.invalidateContentCache();
     this.onChange(this.getContent(), {
       stats: this.getStats(),
       outline: this.getOutline()
@@ -245,6 +531,15 @@ window.Editor = class Editor {
   }
 
   handleInput() {
+    // The browser has already updated the DOM, while this.blocks still holds
+    // the pre-keystroke source: capture that state as the undo baseline.
+    this.mutate('typing', () => this.handleInputCore(), () => ({
+      blocks: this.blocks.slice(),
+      caret: this.globalCaretOffset()
+    }));
+  }
+
+  handleInputCore() {
     const el = this.activeBlockEl();
     if (!el) {
       this.renderAll();
@@ -285,27 +580,32 @@ window.Editor = class Editor {
     if (this.isComposing || e.isComposing || e.keyCode === 229) return;
 
     const mod = e.ctrlKey || e.metaKey;
+    if (mod && !e.altKey) {
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) { e.preventDefault(); this.undo(); return; }
+      if (key === 'y' || (key === 'z' && e.shiftKey)) { e.preventDefault(); this.redo(); return; }
+    }
 
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      this.handleEnter();
+      this.mutate('structural', () => this.handleEnter());
       return;
     }
     if (e.key === 'Backspace') {
-      this.handleBackspace(e);
+      this.mutate('structural', () => this.handleBackspace(e));
       return;
     }
     if (e.key === 'Delete') {
-      this.handleDelete(e);
+      this.mutate('structural', () => this.handleDelete(e));
       return;
     }
     if (e.key === 'Tab') {
       e.preventDefault();
-      this.handleTab();
+      this.mutate('structural', () => this.handleTab());
       return;
     }
     if (e.key === ' ' && !mod && !e.altKey) {
-      if (this.handleSpaceAutoConvert(e)) return;
+      if (this.mutate('structural', () => this.handleSpaceAutoConvert(e))) return;
     }
   }
 
@@ -639,12 +939,14 @@ window.Editor = class Editor {
     e.preventDefault();
     const text = (e.clipboardData || window.clipboardData).getData('text/plain').replace(/\r\n/g, '\n');
     if (!text) return;
-    const offset = this.globalCaretOffset();
-    const doc = this.getContent();
-    const next = doc.slice(0, offset) + text + doc.slice(offset);
-    this.setContent(next);
-    this.setGlobalCaret(offset + text.length);
-    this.emitChange();
+    this.mutate('structural', () => {
+      const offset = this.globalCaretOffset();
+      const doc = this.getContent();
+      const next = doc.slice(0, offset) + text + doc.slice(offset);
+      this.setContent(next, { resetHistory: false });
+      this.setGlobalCaret(offset + text.length);
+      this.emitChange();
+    });
   }
 
   handleClick(e) {

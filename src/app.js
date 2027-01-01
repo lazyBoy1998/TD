@@ -41,7 +41,15 @@
     recentPopover: $('recent-popover'),
     statusStats: $('status-stats'),
     statusPath: $('status-path'),
-    shortcutsModal: $('shortcuts-modal')
+    shortcutsModal: $('shortcuts-modal'),
+    findPanel: $('find-panel'),
+    findInput: $('find-input'),
+    findCount: $('find-count'),
+    findReplaceRow: $('find-replace-row'),
+    replaceInput: $('replace-input'),
+    btnFindCase: $('btn-find-case'),
+    btnFindWord: $('btn-find-word'),
+    btnFindRegex: $('btn-find-regex')
   };
 
   const state = {
@@ -52,7 +60,19 @@
     collapsedDirs: new Set(),
     theme: localStorage.getItem('typora-lite-theme') || 'light',
     focusMode: false,
-    autosaveTimer: null
+    autosaveTimer: null,
+    find: {
+      open: false,
+      replaceMode: false,
+      query: '',
+      replacement: '',
+      caseSensitive: false,
+      wholeWord: false,
+      regex: false,
+      matches: [],
+      index: -1,
+      error: ''
+    }
   };
 
   const editor = new Editor(els.editor, onEditorChange);
@@ -109,6 +129,7 @@
     state.activeId = id;
     MD.setBaseDir(dirname(tab.filePath));
     editor.setContent(tab.content);
+    refreshFindOnDocumentLoad();
     renderTabs();
     renderTitle();
     renderOutline();
@@ -122,6 +143,7 @@
     state.activeId = tab.id;
     MD.setBaseDir('');
     editor.setContent('');
+    refreshFindOnDocumentLoad();
     renderTabs();
     renderTitle();
     renderOutline();
@@ -144,6 +166,7 @@
       state.activeId = tab.id;
       MD.setBaseDir(dirname(filePath));
       editor.setContent(content);
+      refreshFindOnDocumentLoad();
       await window.api.addRecent(filePath);
       if (!state.workspaceRoot) state.workspaceRoot = dirname(filePath);
       renderTabs();
@@ -421,6 +444,143 @@
     }
     els.statusStats.textContent = meta.stats.lines + ' 行 · ' + meta.stats.words + ' 字 · ' + meta.stats.chars + ' 字符';
     renderOutline();
+    if (state.find.open) refreshFind();
+  }
+
+  /* ---------- Find & replace ---------- */
+
+  function escapeRegExp(str) {
+    return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function buildFindRegExp() {
+    const f = state.find;
+    const source = f.regex ? f.query : escapeRegExp(f.query);
+    const body = f.wholeWord
+      ? '(?<![\\w\\u4e00-\\u9fa5])(?:' + source + ')(?![\\w\\u4e00-\\u9fa5])'
+      : source;
+    return new RegExp(body, f.caseSensitive ? 'g' : 'gi');
+  }
+
+  function computeMatches() {
+    const f = state.find;
+    f.matches = [];
+    f.error = '';
+    if (!f.query) return;
+    let re;
+    try {
+      re = buildFindRegExp();
+    } catch (_) {
+      f.error = '正则无效';
+      return;
+    }
+    const doc = editor.getContent();
+    let m;
+    while ((m = re.exec(doc)) !== null) {
+      if (m[0].length === 0) { re.lastIndex++; continue; }
+      f.matches.push({ start: m.index, end: m.index + m[0].length, text: m[0], groups: m.slice(1) });
+      if (f.matches.length >= 2000) break;
+    }
+  }
+
+  function nearestMatchIndex() {
+    const f = state.find;
+    if (!f.matches.length) return -1;
+    const caret = editor.globalCaretOffset();
+    let last = 0;
+    for (let i = 0; i < f.matches.length; i++) {
+      if (f.matches[i].start >= caret) return i;
+      last = i;
+    }
+    return last;
+  }
+
+  function renderFindState() {
+    const f = state.find;
+    if (f.matches.length) f.index = Math.max(0, Math.min(f.index, f.matches.length - 1));
+    else f.index = -1;
+    els.findCount.classList.toggle('invalid', !!f.error);
+    if (f.error) els.findCount.textContent = f.error;
+    else if (!f.query) els.findCount.textContent = '';
+    else els.findCount.textContent = f.matches.length ? (f.index + 1) + ' / ' + f.matches.length : '0 / 0';
+    editor.highlightMatches(f.matches, f.index);
+  }
+
+  function refreshFind() {
+    computeMatches();
+    state.find.index = nearestMatchIndex();
+    renderFindState();
+  }
+
+  function refreshFindOnDocumentLoad() {
+    editor.clearHighlights();
+    if (state.find.open) refreshFind();
+  }
+
+  function openFind(replaceMode) {
+    const f = state.find;
+    f.open = true;
+    f.replaceMode = !!replaceMode;
+    f.query = els.findInput.value;
+    f.replacement = els.replaceInput.value;
+    els.findPanel.classList.remove('hidden');
+    els.findReplaceRow.classList.toggle('hidden', !f.replaceMode);
+    els.btnFindCase.classList.toggle('active', f.caseSensitive);
+    els.btnFindWord.classList.toggle('active', f.wholeWord);
+    els.btnFindRegex.classList.toggle('active', f.regex);
+    refreshFind();
+    els.findInput.focus();
+    els.findInput.select();
+  }
+
+  function closeFind() {
+    state.find.open = false;
+    els.findPanel.classList.add('hidden');
+    editor.clearHighlights();
+    els.editor.focus();
+  }
+
+  function goToMatch(step) {
+    const f = state.find;
+    if (!f.matches.length) return;
+    const len = f.matches.length;
+    f.index = ((f.index + step) % len + len) % len;
+    renderFindState();
+  }
+
+  function expandReplacement(replacement, match) {
+    if (!state.find.regex) return replacement;
+    return replacement.replace(/\$(\d+|\$|&)/g, (token, code) => {
+      if (code === '$') return '$';
+      if (code === '&') return match.text;
+      const n = Number(code);
+      return match.groups[n - 1] !== undefined ? match.groups[n - 1] : token;
+    });
+  }
+
+  function replaceCurrent() {
+    const f = state.find;
+    if (!f.open || !f.matches.length) return;
+    if (f.index < 0) f.index = 0;
+    const match = f.matches[f.index];
+    const replacement = expandReplacement(els.replaceInput.value, match);
+    editor.replaceRange(match.start, match.end, replacement, match.start + replacement.length);
+  }
+
+  function replaceAll() {
+    const f = state.find;
+    if (!f.open || !f.matches.length) return;
+    const doc = editor.getContent();
+    const replacement = els.replaceInput.value;
+    let out = '';
+    let last = 0;
+    for (const match of f.matches) {
+      if (match.start < last) continue;
+      out += doc.slice(last, match.start) + expandReplacement(replacement, match);
+      last = match.end;
+    }
+    out += doc.slice(last);
+    if (out !== doc) editor.replaceRange(0, doc.length, out, 0);
   }
 
   /* ---------- Actions ---------- */
@@ -456,6 +616,10 @@
       case 'toggleTheme': setTheme(state.theme === 'light' ? 'dark' : 'light'); break;
       case 'focusMode': toggleFocusMode(); break;
       case 'shortcuts': els.shortcutsModal.classList.toggle('hidden'); break;
+      case 'undo': editor.undo(); break;
+      case 'redo': editor.redo(); break;
+      case 'find': openFind(false); break;
+      case 'replace': openFind(true); break;
       case 'bold': editor.toggleInline('**'); break;
       case 'italic': editor.toggleInline('*'); break;
       case 'code': editor.toggleInline('`'); break;
@@ -500,6 +664,51 @@
   $('btn-close-modal').addEventListener('click', () => els.shortcutsModal.classList.add('hidden'));
   els.shortcutsModal.addEventListener('click', (e) => {
     if (e.target === els.shortcutsModal) els.shortcutsModal.classList.add('hidden');
+  });
+
+  $('btn-find-close').addEventListener('click', closeFind);
+  $('btn-find-prev').addEventListener('click', () => goToMatch(-1));
+  $('btn-find-next').addEventListener('click', () => goToMatch(1));
+  $('btn-replace').addEventListener('click', replaceCurrent);
+  $('btn-replace-all').addEventListener('click', replaceAll);
+
+  els.findInput.addEventListener('input', () => {
+    state.find.query = els.findInput.value;
+    refreshFind();
+  });
+
+  els.replaceInput.addEventListener('input', () => {
+    state.find.replacement = els.replaceInput.value;
+  });
+
+  els.btnFindCase.addEventListener('click', () => {
+    state.find.caseSensitive = !state.find.caseSensitive;
+    els.btnFindCase.classList.toggle('active', state.find.caseSensitive);
+    refreshFind();
+  });
+
+  els.btnFindWord.addEventListener('click', () => {
+    state.find.wholeWord = !state.find.wholeWord;
+    els.btnFindWord.classList.toggle('active', state.find.wholeWord);
+    refreshFind();
+  });
+
+  els.btnFindRegex.addEventListener('click', () => {
+    state.find.regex = !state.find.regex;
+    els.btnFindRegex.classList.toggle('active', state.find.regex);
+    refreshFind();
+  });
+
+  els.findPanel.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      goToMatch(e.shiftKey ? -1 : 1);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeFind();
+    }
   });
 
   els.tabs.addEventListener('click', (e) => {
@@ -548,13 +757,33 @@
   });
 
   document.addEventListener('keydown', (e) => {
-    if (isBrowserPreview && (e.ctrlKey || e.metaKey) && !e.altKey) {
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && !e.altKey) {
+      const key = e.key.toLowerCase();
+      if (key === 'f') { e.preventDefault(); openFind(false); return; }
+      if (key === 'h') { e.preventDefault(); openFind(true); return; }
+      const target = e.target;
+      const inTextInput = target && (
+        els.editor.contains(target)
+        || target.tagName === 'INPUT'
+        || target.tagName === 'TEXTAREA'
+        || target.isContentEditable
+      );
+      if (!inTextInput && (key === 'z' || key === 'y')) {
+        e.preventDefault();
+        if (key === 'y' || e.shiftKey) editor.redo();
+        else editor.undo();
+        return;
+      }
+    }
+    if (isBrowserPreview && mod && !e.altKey) {
       const key = e.key.toLowerCase();
       const map = { b: 'bold', i: 'italic', e: 'code', k: 'link', s: 'save', n: 'new', o: 'open' };
       if (e.shiftKey && key === 'e') { e.preventDefault(); handleAction('exportPdf'); return; }
       if (map[key]) { e.preventDefault(); handleAction(map[key]); }
     }
     if (e.key === 'Escape') {
+      if (state.find.open) { e.preventDefault(); closeFind(); return; }
       els.shortcutsModal.classList.add('hidden');
       els.recentPopover.classList.add('hidden');
       if (state.focusMode) toggleFocusMode();

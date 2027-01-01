@@ -57,6 +57,24 @@
         </div>
       </div>
 
+      <div class="find-panel hidden" id="find-panel">
+        <div class="find-row">
+          <input type="text" id="find-input" class="find-input" placeholder="查找" spellcheck="false" autocomplete="off">
+          <span class="find-count" id="find-count"></span>
+          <button class="icon-btn find-opt" id="btn-find-case" type="button" title="区分大小写">Aa</button>
+          <button class="icon-btn find-opt" id="btn-find-word" type="button" title="全词匹配">W</button>
+          <button class="icon-btn find-opt" id="btn-find-regex" type="button" title="正则表达式">.*</button>
+          <button class="icon-btn" id="btn-find-prev" type="button" title="上一个 (Shift+Enter)">↑</button>
+          <button class="icon-btn" id="btn-find-next" type="button" title="下一个 (Enter)">↓</button>
+          <button class="icon-btn" id="btn-find-close" type="button" title="关闭 (Esc)">×</button>
+        </div>
+        <div class="find-row find-replace-row hidden" id="find-replace-row">
+          <input type="text" id="replace-input" class="find-input" placeholder="替换为" spellcheck="false" autocomplete="off">
+          <button class="text-btn" id="btn-replace" type="button">替换</button>
+          <button class="text-btn" id="btn-replace-all" type="button">全部替换</button>
+        </div>
+      </div>
+
       <div class="editor-wrap">
         <div id="editor" class="editor" contenteditable="true" spellcheck="false" aria-label="Markdown 编辑器"></div>
       </div>
@@ -78,6 +96,8 @@
       <div class="modal-body">
         <div class="shortcut-row"><span>新建 / 打开 / 打开文件夹</span><kbd>Ctrl+N / Ctrl+O / Ctrl+Shift+O</kbd></div>
         <div class="shortcut-row"><span>保存 / 另存为 / 导出 PDF</span><kbd>Ctrl+S / Ctrl+Shift+S / Ctrl+Shift+E</kbd></div>
+        <div class="shortcut-row"><span>撤销 / 重做</span><kbd>Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z)</kbd></div>
+        <div class="shortcut-row"><span>查找 / 查找并替换</span><kbd>Ctrl+F / Ctrl+H</kbd></div>
         <div class="shortcut-row"><span>加粗 / 斜体 / 行内代码 / 链接</span><kbd>Ctrl+B / I / E / K</kbd></div>
         <div class="shortcut-row"><span>切换侧边栏 / 主题 / 专注模式</span><kbd>Ctrl+\ / Ctrl+Shift+L / Ctrl+Shift+F</kbd></div>
         <div class="shortcut-row"><span>输入 # + 空格、&gt; + 空格、- + 空格</span><kbd>自动转换为标题 / 引用 / 列表</kbd></div>

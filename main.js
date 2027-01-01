@@ -140,8 +140,11 @@ function rebuildMenu() {
     {
       label: '编辑',
       submenu: [
-        { role: 'undo', label: '撤销' },
-        { role: 'redo', label: '重做' },
+        { label: '撤销', click: () => sendToRenderer('menu:action', 'undo') },
+        { label: '重做', click: () => sendToRenderer('menu:action', 'redo') },
+        { type: 'separator' },
+        { label: '查找', click: () => sendToRenderer('menu:action', 'find') },
+        { label: '查找并替换', click: () => sendToRenderer('menu:action', 'replace') },
         { type: 'separator' },
         { role: 'cut', label: '剪切' },
         { role: 'copy', label: '复制' },

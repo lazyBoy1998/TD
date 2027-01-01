@@ -539,6 +539,93 @@ button:hover { background: var(--bg-soft); }
 
 .app.focus-mode .editor { padding-top: 12vh; }
 
+/* ============================== Find & replace ============================== */
+.find-panel {
+  position: fixed;
+  top: 88px;
+  right: 26px;
+  width: 520px;
+  max-width: calc(100vw - 32px);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  padding: 8px 10px;
+  z-index: 40;
+}
+
+.find-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.find-replace-row { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
+
+.find-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.find-input:focus { border-color: var(--accent); }
+
+.find-count {
+  min-width: 56px;
+  text-align: right;
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 0 4px;
+  white-space: nowrap;
+}
+
+.find-count.invalid { color: #e06c75; }
+
+.icon-btn.find-opt {
+  width: 26px;
+  height: 26px;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 5px;
+}
+
+.icon-btn.find-opt.active {
+  background: var(--selection);
+  color: var(--accent);
+}
+
+.find-panel .text-btn {
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  white-space: nowrap;
+}
+
+.find-panel .text-btn:hover { border-color: var(--accent); color: var(--text); }
+
+.editor mark.find-hit {
+  background: rgba(245, 190, 60, 0.34);
+  color: inherit;
+  border-radius: 2px;
+  padding: 0;
+}
+
+.editor mark.find-hit.active {
+  background: rgba(255, 140, 40, 0.62);
+  box-shadow: 0 0 0 1px rgba(230, 120, 30, 0.7);
+}
+
+html[data-theme="dark"] .editor mark.find-hit { background: rgba(240, 180, 60, 0.28); }
+html[data-theme="dark"] .editor mark.find-hit.active { background: rgba(255, 150, 50, 0.5); }
+
 /* ============================== Modal ============================== */
 .modal-overlay {
   position: fixed;
