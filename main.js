@@ -65,6 +65,67 @@ function sendToRenderer(channel, payload) {
   }
 }
 
+/* ---------- Auto update (electron-updater) ---------- */
+
+let autoUpdater = null;
+
+function setupAutoUpdater() {
+  if (!app.isPackaged) return; // Never check updates when running from source.
+  try {
+    autoUpdater = require('electron-updater').autoUpdater;
+  } catch (_) {
+    return;
+  }
+  autoUpdater.autoDownload = true;          // Found a new version -> download in background.
+  autoUpdater.autoInstallOnAppQuit = true;  // If user ignores the prompt, install on next quit.
+
+  autoUpdater.on('update-downloaded', (info) => {
+    dialog.showMessageBox(mainWindow, {
+      type: 'info',
+      title: '更新已就绪',
+      message: `新版本 ${info.version} 已下载完成`,
+      detail: '重启应用后即会安装更新。',
+      buttons: ['立即重启安装', '稍后（退出时自动安装）'],
+      defaultId: 0,
+      cancelId: 1
+    }).then(({ response }) => {
+      if (response === 0) autoUpdater.quitAndInstall();
+    });
+  });
+
+  // Silent startup check; network failures are ignored so offline use is unaffected.
+  setTimeout(() => {
+    autoUpdater.checkForUpdates().catch(() => {});
+  }, 5000);
+}
+
+function checkForUpdatesManually() {
+  if (!app.isPackaged) {
+    dialog.showMessageBox(mainWindow, {
+      type: 'info', title: '检查更新', message: '开发模式下不检查更新',
+      detail: '自动更新仅在打包后的应用中生效。'
+    });
+    return;
+  }
+  if (!autoUpdater) setupAutoUpdater();
+  autoUpdater.checkForUpdates()
+    .then((result) => {
+      const current = autoUpdater.currentVersion.version;
+      const latest = result && result.updateInfo ? result.updateInfo.version : null;
+      if (!latest || latest === current) {
+        dialog.showMessageBox(mainWindow, {
+          type: 'info', title: '检查更新', message: `已是最新版本（${current}）`
+        });
+      }
+    })
+    .catch(() => {
+      dialog.showMessageBox(mainWindow, {
+        type: 'warning', title: '检查更新', message: '检查更新失败',
+        detail: '无法连接更新服务器，请检查网络后重试。'
+      });
+    });
+}
+
 /* ---------- External file change detection ---------- */
 
 const watchedFiles = new Map();
@@ -280,6 +341,7 @@ function rebuildMenu() {
       label: '帮助',
       submenu: [
         { label: '快捷键说明', click: () => sendToRenderer('menu:action', 'shortcuts') },
+        { label: '检查更新...', click: () => checkForUpdatesManually() },
         { type: 'separator' },
         { role: 'reload', label: '重新加载' },
         { role: 'toggleDevTools', label: '开发者工具' }
@@ -673,6 +735,7 @@ app.whenReady().then(() => {
   registerIpc();
   rebuildMenu();
   createWindow();
+  setupAutoUpdater();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

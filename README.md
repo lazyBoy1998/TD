@@ -96,6 +96,7 @@
 
 ### 外观与辅助
 - **品牌 Logo**：`assets/logo.svg` 为矢量源（蓝紫圆角方形 + 白色 `TD` 字母 + 琥珀色光标点），侧边栏顶部与浏览器标签页图标直接引用；`assets/logo.png`（256×256）与 `assets/icon.ico`（16/24/32/48/64/128/256 多尺寸）用于桌面窗口与 Windows 安装包、便携版可执行文件的图标。
+- **自动更新**：打包后的应用通过 electron-updater 对接 GitHub Releases；启动 5 秒后静默检查，发现新版本自动后台下载，下载完成弹窗询问「立即重启安装 / 稍后（退出时自动安装）」，忽略提示也会在应用退出时自动装好；菜单「帮助 → 检查更新...」可手动检查。开发模式（`npm start`）不检查更新，离线时不影响使用。
 - 明暗主题切换并持久化、专注模式、侧边栏开关、缩放、状态栏（行数/字数/字符数与文件路径）、快捷键说明弹层。
 
 ## 项目结构
@@ -148,6 +149,17 @@ env -u ELECTRON_RUN_AS_NODE \
 ```
 
 **分发注意**：未签名的 Windows 安装包会触发 SmartScreen 提示，正式分发需配置代码签名证书（`build.win.certificateFile`）或使用 Azure Trusted Signing；macOS / Linux 打包需相应系统与签名/公证条件，本项目目前仅针对 Windows 目标验证。
+
+### 自动更新发布流程
+
+`package.json` 的 `build.publish` 指向 GitHub Releases（`owner` / `repo` 需替换为实际仓库），发布新版本时：
+
+1. 把 `package.json` 的 `version` 递增（如 `0.1.0` → `0.2.0`）。
+2. `npm run dist:win` 重新打包（新增的 `latest.yml` 由 electron-builder 自动生成）。
+3. 在 GitHub 新建 Release（tag 如 `v0.2.0`）并 **发布（Publish）**——草稿状态的 Release 无法被自动更新发现。
+4. 上传四个文件：`TD Setup <版本>.exe`、`TD <版本>.exe`、对应的 `.blockmap`（增量更新差量所需）与 `latest.yml`（更新元数据，自动更新必需）。
+
+已安装的旧版应用启动后会自动检测到该 Release 并后台下载；`autoInstallOnAppQuit` 保证用户即使不点「立即重启安装」，下次退出时也会自动完成更新。
 
 ## 快捷键
 

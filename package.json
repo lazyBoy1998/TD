@@ -2,7 +2,7 @@
   "name": "td",
   "version": "0.1.0",
   "description": "A lightweight WYSIWYG Markdown editor with local file management, built with Electron and zero build tooling.",
-  "author": "TD",
+  "author": "Anthony Qian",
   "main": "main.js",
   "private": true,
   "scripts": {
@@ -28,6 +28,11 @@
     "directories": {
       "output": "release"
     },
+    "publish": {
+      "provider": "github",
+      "owner": "lazyBoy1998",
+      "repo": "TD"
+    },
     "win": {
       "icon": "assets/icon.ico",
       "target": [
@@ -43,5 +48,8 @@
   "devDependencies": {
     "electron": "^33.0.0",
     "electron-builder": "^26.18.0"
+  },
+  "dependencies": {
+    "electron-updater": "^6.6.2"
   }
 }
