@@ -288,6 +288,7 @@ function createWindow() {
     show: false,
     backgroundColor: '#ffffff',
     title: 'TD',
+    icon: path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'logo.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,

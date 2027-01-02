@@ -19,6 +19,7 @@
       "workspace-search.js",
       "index.html",
       "styles.css",
+      "assets/**/*",
       "src/**/*",
       "package.json"
     ],
@@ -27,6 +28,7 @@
       "output": "release"
     },
     "win": {
+      "icon": "assets/icon.ico",
       "target": [
         "nsis",
         "portable"

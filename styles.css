@@ -117,6 +117,36 @@ button:hover { background: var(--bg-soft); }
 
 .app.sidebar-hidden .sidebar { margin-left: -248px; }
 
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 48px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+}
+
+.brand-logo {
+  display: block;
+  width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
+}
+
+.brand-name {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--text);
+}
+
+.brand-sub {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
 .sidebar-tabs {
   display: flex;
   height: 40px;

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="TD">
+  <defs>
+    <linearGradient id="td-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5C7CFA"/>
+      <stop offset="1" stop-color="#364FC7"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="url(#td-bg)"/>
+  <path d="M46 82 H116 V102 H96 V176 H76 V102 H46 Z" fill="#FFFFFF"/>
+  <path fill-rule="evenodd" d="M128 82 H164 C194 82 214 101 214 129 C214 157 194 176 164 176 H128 Z M148 102 V156 H162 C180 156 193 146 193 129 C193 112 180 102 162 102 Z" fill="#FFFFFF"/>
+  <rect x="200" y="186" width="22" height="10" rx="5" fill="#FFD43B"/>
+</svg>

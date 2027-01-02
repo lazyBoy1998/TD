@@ -66,6 +66,7 @@
 - **复制语义区分**：菜单里的「剪切 / 复制」作用于用户可见的渲染文本（删除 `.md-mark` 等隐藏标记，图片取 alt 文本）；「复制为 Markdown」「复制块 Markdown」则保留原始源码与全部标记，便于粘贴到其它 Markdown 编辑器。
 
 ### 外观与辅助
+- **品牌 Logo**：`assets/logo.svg` 为矢量源（蓝紫圆角方形 + 白色 `TD` 字母 + 琥珀色光标点），侧边栏顶部与浏览器标签页图标直接引用；`assets/logo.png`（256×256）与 `assets/icon.ico`（16/24/32/48/64/128/256 多尺寸）用于桌面窗口与 Windows 安装包、便携版可执行文件的图标。
 - 明暗主题切换并持久化、专注模式、侧边栏开关、缩放、状态栏（行数/字数/字符数与文件路径）、快捷键说明弹层。
 
 ## 项目结构
@@ -75,7 +76,8 @@
 | `main.js` | Electron 主进程：窗口、原生菜单、文件/目录 IPC、最近文件、图片导入与剪贴板 IPC、PDF 打印、工作区搜索与替换 IPC |
 | `workspace-search.js` | 纯 Node 的目录搜索与批量替换模块（文件收集、忽略目录、大文件/二进制跳过、匹配上限、CRLF 归一化与还原） |
 | `preload.js` | 安全桥接（`contextIsolation: true`、`nodeIntegration: false`），暴露 `searchDirectory` / `replaceInDirectory` / `ask` |
-| `index.html` / `styles.css` | 界面外壳、查找替换面板与全目录结果列表、明暗主题、Token 配色与上下文菜单样式 |
+| `index.html` / `styles.css` | 界面外壳、侧边栏品牌标识、查找替换面板与全目录结果列表、明暗主题、Token 配色与上下文菜单样式 |
+| `assets/` | 品牌 Logo 矢量源 `logo.svg`、PNG `logo.png` 与 Windows 多尺寸图标 `icon.ico` |
 | `src/markdown.js` | 行内与块级解析、无损原文往返、任务列表/脚注/引用链接渲染、打印 HTML 生成 |
 | `src/highlight.js` | 零依赖词法着色器（整块分词、按行输出） |
 | `src/contextmenu.js` | 通用上下文菜单渲染与子菜单（键盘导航、视口边界翻转、点击外部关闭） |
