@@ -1,6 +1,8 @@
 # TD
 
-开源、轻量的 Typora 风格所见即所得 Markdown 桌面编辑器，基于 Electron 构建，**零构建工具、零第三方 Markdown/高亮依赖**。
+简体中文 | [English](README.en.md)
+
+开源、轻量的 Typora 风格所见即所得 Markdown 桌面编辑器，基于 Electron 构建，**零构建工具、零第三方 Markdown/高亮依赖**。仓库：[github.com/lazyBoy1998/TD-markdown-editor](https://github.com/lazyBoy1998/TD-markdown-editor)（Windows 安装版与便携版可在 [Releases](https://github.com/lazyBoy1998/TD-markdown-editor/releases) 页面下载）。
 
 ## 功能特性
 
@@ -152,7 +154,7 @@ env -u ELECTRON_RUN_AS_NODE \
 
 ### 自动更新发布流程
 
-`package.json` 的 `build.publish` 指向 GitHub Releases（`owner` / `repo` 需替换为实际仓库），发布新版本时：
+`package.json` 的 `build.publish` 已指向本仓库的 GitHub Releases（`lazyBoy1998/TD-markdown-editor`），发布新版本时：
 
 1. 把 `package.json` 的 `version` 递增（如 `0.1.0` → `0.2.0`）。
 2. `npm run dist:win` 重新打包（新增的 `latest.yml` 由 electron-builder 自动生成）。

@@ -31,7 +31,7 @@
     "publish": {
       "provider": "github",
       "owner": "lazyBoy1998",
-      "repo": "TD"
+      "repo": "TD-markdown-editor"
     },
     "win": {
       "icon": "assets/icon.ico",
