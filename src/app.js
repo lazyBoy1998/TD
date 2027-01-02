@@ -12,6 +12,13 @@
       confirm: async () => 1,
       notice: async () => {},
       readFile: async () => ({ content: '' }),
+      getSession: async () => null,
+      saveSession: async () => true,
+      createFile: async () => { throw new Error('浏览器预览不支持文件操作'); },
+      createDir: async () => { throw new Error('浏览器预览不支持文件操作'); },
+      renamePath: async () => { throw new Error('浏览器预览不支持文件操作'); },
+      trashPath: async () => false,
+      listWorkspaceFiles: async () => [],
       searchDirectory: async () => ({ error: '浏览器预览不支持目录搜索', root: '', files: [], totalMatches: 0, fileCount: 0, scannedFiles: 0, skippedLarge: 0, truncated: false, elapsedMs: 0 }),
       replaceInDirectory: async () => ({ error: '浏览器预览不支持目录替换', changed: [], totalReplaced: 0, skipped: [], failed: [] }),
       ask: async () => false,
@@ -46,6 +53,9 @@
     crumb: $('crumb'),
     saveState: $('save-state'),
     editor: $('editor'),
+    sourceEditor: $('source-editor'),
+    btnSource: $('btn-source'),
+    editorWrap: document.querySelector('.editor-wrap'),
     fileTree: $('file-tree'),
     outline: $('outline'),
     recentPopover: $('recent-popover'),
@@ -65,7 +75,15 @@
     btnReplaceAll: $('btn-replace-all'),
     wsResults: $('ws-results'),
     conflictBanner: $('conflict-banner'),
-    conflictText: $('conflict-text')
+    conflictText: $('conflict-text'),
+    paletteOverlay: $('palette-overlay'),
+    paletteInput: $('palette-input'),
+    paletteList: $('palette-list'),
+    promptOverlay: $('prompt-overlay'),
+    promptTitle: $('prompt-title'),
+    promptInput: $('prompt-input'),
+    btnPromptOk: $('btn-prompt-ok'),
+    btnPromptCancel: $('btn-prompt-cancel')
   };
 
   const state = {
@@ -76,7 +94,10 @@
     collapsedDirs: new Set(),
     theme: localStorage.getItem('td-theme') || 'light',
     focusMode: false,
+    sourceMode: false,
     autosaveTimer: null,
+    sessionTimer: null,
+    sessionRestored: false,
     externalChanges: [],
     find: {
       open: false,
@@ -105,6 +126,13 @@
       stale: false,
       seq: 0,
       timer: null
+    },
+    palette: {
+      open: false,
+      mode: 'files',   // 'files' | 'commands'
+      items: [],       // [{ title, hint, value, action? }]
+      filtered: [],
+      index: 0
     }
   };
 
@@ -277,11 +305,31 @@
       { label: '打开', action: () => openFile(filePath) },
       { label: '在新标签页中打开', disabled: !!exists, action: () => openFile(filePath) },
       { type: 'separator' },
+      { label: '重命名...', action: () => renameTreePath(filePath) },
+      { label: '删除（移到回收站）', danger: true, action: () => trashTreePath(filePath) },
+      { type: 'separator' },
       { label: '在文件管理器中显示', action: () => window.api.reveal(filePath) },
       { label: '复制完整路径', action: () => copyText(filePath) },
       { type: 'separator' },
       { label: '关闭该文件标签页', disabled: !exists, action: () => closeTab(exists) }
     ];
+  }
+
+  function buildDirContextMenu(dirPath) {
+    const isRoot = normPathKey(dirPath) === normPathKey(state.workspaceRoot);
+    const items = [
+      { label: '新建文件...', action: () => createTreeItem(dirPath, false) },
+      { label: '新建文件夹...', action: () => createTreeItem(dirPath, true) },
+      { type: 'separator' }
+    ];
+    if (!isRoot) {
+      items.push({ label: '重命名...', action: () => renameTreePath(dirPath) });
+      items.push({ label: '删除（移到回收站）', danger: true, action: () => trashTreePath(dirPath) });
+      items.push({ type: 'separator' });
+    }
+    items.push({ label: '在文件管理器中显示', action: () => window.api.reveal(dirPath) });
+    items.push({ label: '复制完整路径', action: () => copyText(dirPath) });
+    return items;
   }
 
   function buildLinkContextMenu(linkEl) {
@@ -322,6 +370,20 @@
     if (fileRow && fileRow.dataset.file) {
       e.preventDefault();
       window.ContextMenu.open({ x: e.clientX, y: e.clientY, items: buildFileTreeContextMenu(fileRow.dataset.file) });
+      return;
+    }
+
+    const dirRow = target.closest('.tree-row.is-dir');
+    if (dirRow && dirRow.dataset.dir) {
+      e.preventDefault();
+      window.ContextMenu.open({ x: e.clientX, y: e.clientY, items: buildDirContextMenu(dirRow.dataset.dir) });
+      return;
+    }
+
+    const treeArea = target.closest('#file-tree');
+    if (treeArea && state.workspaceRoot) {
+      e.preventDefault();
+      window.ContextMenu.open({ x: e.clientX, y: e.clientY, items: buildDirContextMenu(state.workspaceRoot) });
       return;
     }
 
@@ -409,6 +471,7 @@
     state.activeId = id;
     MD.setBaseDir(dirname(tab.filePath));
     editor.setContent(tab.content);
+    if (state.sourceMode) els.sourceEditor.value = tab.content;
     refreshFindOnDocumentLoad();
     renderTabs();
     renderTitle();
@@ -423,6 +486,7 @@
     state.activeId = tab.id;
     MD.setBaseDir('');
     editor.setContent('');
+    if (state.sourceMode) els.sourceEditor.value = '';
     refreshFindOnDocumentLoad();
     renderTabs();
     renderTitle();
@@ -448,6 +512,7 @@
       MD.setBaseDir(dirname(filePath));
       await window.api.watchFile(filePath, mtimeMs);
       editor.setContent(content);
+      if (state.sourceMode) els.sourceEditor.value = content;
       refreshFindOnDocumentLoad();
       await window.api.addRecent(filePath);
       if (!state.workspaceRoot) state.workspaceRoot = dirname(filePath);
@@ -605,6 +670,7 @@
         await window.api.watchFile(tab.filePath, mtimeMs);
         if (activeTab() === tab) {
           editor.setContent(content);
+          if (state.sourceMode) els.sourceEditor.value = content;
           refreshFindOnDocumentLoad();
           renderTabs();
           renderTitle();
@@ -675,6 +741,7 @@
         + '<button class="tab-close" data-close="' + tab.id + '" type="button" title="关闭标签页">×</button>'
         + '</div>';
     }).join('');
+    scheduleSessionSave();
   }
 
   function renderTitle() {
@@ -1153,6 +1220,10 @@
   }
 
   function openFind(replaceMode, scope) {
+    if (state.sourceMode) {
+      renderSaveState('源码模式下不支持查找，按 Ctrl+/ 返回编辑视图');
+      return;
+    }
     const f = state.find;
     f.open = true;
     f.replaceMode = !!replaceMode;
@@ -1383,6 +1454,7 @@
         await window.api.watchFile(tab.filePath, disk.mtimeMs);
         if (activeTab() === tab) {
           editor.setContent(disk.content);
+          if (state.sourceMode) els.sourceEditor.value = disk.content;
           renderOutline();
           renderStatus();
         }
@@ -1394,6 +1466,463 @@
     const failed = (result.failed || []).length;
     renderSaveState('全目录替换：' + changed + ' 个文件，共 ' + (result.totalReplaced || 0) + ' 处'
       + (failed ? '，' + failed + ' 个失败' : '') + (dirtyPaths.length ? '，跳过 ' + dirtyPaths.length + ' 个未保存文件' : ''));
+  }
+
+  /* ---------- Tier-1 features: source mode / quick open / palette / session / tree ops / HTML export ---------- */
+
+  /** Current document content, regardless of which editing surface is active. */
+  function currentContent() {
+    return state.sourceMode ? els.sourceEditor.value : editor.getContent();
+  }
+
+  /* ---------- Source mode ---------- */
+
+  function setSourceMode(on) {
+    if (state.sourceMode === on) return;
+    if (on) {
+      if (state.find.open) closeFind();
+      const tab = activeTab();
+      els.sourceEditor.value = tab ? tab.content : '';
+      state.sourceMode = true;
+      els.editorWrap.classList.add('source-mode');
+      els.sourceEditor.classList.remove('hidden');
+      updateSourceStats();
+      els.sourceEditor.focus();
+      renderSaveState('源码模式：编辑原始 Markdown，Ctrl+/ 返回');
+    } else {
+      applySourceContent();
+      state.sourceMode = false;
+      els.editorWrap.classList.remove('source-mode');
+      els.sourceEditor.classList.add('hidden');
+      els.editor.focus();
+      renderSaveState('');
+    }
+    if (els.btnSource) els.btnSource.classList.toggle('active', state.sourceMode);
+  }
+
+  function toggleSourceMode() {
+    setSourceMode(!state.sourceMode);
+  }
+
+  /** Commits the raw textarea content back into the tab and re-renders the editor. */
+  function applySourceContent() {
+    const tab = activeTab();
+    if (!tab) return;
+    const raw = els.sourceEditor.value;
+    // Compare against the rendered editor (not tab.content): onSourceInput already keeps
+    // tab.content in sync while typing, so the DOM is what may still be stale here.
+    if (raw === editor.getContent()) return;
+    tab.content = raw;
+    editor.setContent(raw);
+    renderTabs();
+    renderTitle();
+    renderOutline();
+    renderStatus();
+    if (state.workspaceRoot) renderTree();
+    if (tab.filePath && isDirty(tab)) scheduleAutosave();
+  }
+
+  function onSourceInput() {
+    const tab = activeTab();
+    if (!tab) return;
+    const wasDirty = isDirty(tab);
+    tab.content = els.sourceEditor.value;
+    const nowDirty = isDirty(tab);
+    tab.dirty = nowDirty;
+    if (wasDirty !== nowDirty) {
+      renderTabs();
+      renderTitle();
+      if (state.workspaceRoot) renderTree();
+    }
+    if (tab.filePath && nowDirty) scheduleAutosave();
+    else if (!nowDirty) renderSaveState('');
+    updateSourceStats();
+  }
+
+  function updateSourceStats() {
+    const doc = els.sourceEditor.value;
+    els.statusStats.textContent = doc.split('\n').length + ' 行 · '
+      + ((doc.match(/[\u4e00-\u9fa5]|[A-Za-z0-9_]+/g) || []).length) + ' 字 · '
+      + doc.replace(/\s/g, '').length + ' 字符';
+  }
+
+  /* ---------- Session restore (open tabs across restarts) ---------- */
+
+  function scheduleSessionSave() {
+    if (isBrowserPreview || !state.sessionRestored) return;
+    clearTimeout(state.sessionTimer);
+    state.sessionTimer = setTimeout(async () => {
+      state.sessionTimer = null;
+      const tabs = state.tabs.filter(t => t.filePath).map(t => t.filePath);
+      const active = activeTab();
+      try {
+        await window.api.saveSession({ tabs, active: active && active.filePath ? active.filePath : '' });
+      } catch (_) {}
+    }, 400);
+  }
+
+  async function restoreSession() {
+    if (isBrowserPreview || state.sessionRestored) return;
+    let session = null;
+    try {
+      session = await window.api.getSession();
+    } catch (_) {
+      state.sessionRestored = true;
+      return;
+    }
+    if (!session || session.skipRestore || !Array.isArray(session.tabs) || !session.tabs.length) {
+      state.sessionRestored = true;
+      return;
+    }
+    let restored = 0;
+    for (const filePath of session.tabs) {
+      try {
+        if (!(await window.api.fileExists(filePath))) continue;
+        await openFile(filePath);
+        restored++;
+      } catch (_) {}
+    }
+    if (restored) {
+      // Drop the bootstrap "untitled" tab once real documents took its place.
+      const empty = state.tabs.find(t => !t.filePath && !t.content && !isDirty(t));
+      if (empty && state.tabs.length > 1) {
+        const index = state.tabs.indexOf(empty);
+        if (state.activeId !== empty.id) state.tabs.splice(index, 1);
+      }
+      const target = session.active
+        ? state.tabs.find(t => t.filePath === session.active)
+        : null;
+      if (target) activateTab(target.id);
+      renderTabs();
+      renderSaveState('已恢复上次会话：' + restored + ' 个文档');
+    }
+    state.sessionRestored = true;
+    scheduleSessionSave();
+  }
+
+  /* ---------- Quick open (Ctrl+P) & command palette (Ctrl+Shift+P) ---------- */
+
+  /** Subsequence fuzzy match; returns a score or null when `query` does not match `text`. */
+  function fuzzyScore(query, text) {
+    const q = query.toLowerCase();
+    const t = text.toLowerCase();
+    if (!q) return 0;
+    let score = 0;
+    let ti = 0;
+    let streak = 0;
+    for (let qi = 0; qi < q.length; qi++) {
+      const ch = q[qi];
+      const found = t.indexOf(ch, ti);
+      if (found === -1) return null;
+      streak = found === ti ? streak + 1 : 0;
+      score += 1 + streak * 2;
+      // Start-of-string or right after a separator counts as a word start.
+      if (found === 0 || /[\s/\\._\-]/.test(t[found - 1] || '')) score += 4;
+      if (found === 0) score += 2;
+      ti = found + 1;
+    }
+    if (t.includes(q)) score += 8;
+    if (t === q) score += 16;
+    return score;
+  }
+
+  function paletteCommands() {
+    return [
+      { title: '新建文档', hint: 'Ctrl+N', value: 'new' },
+      { title: '打开文件...', hint: 'Ctrl+O', value: 'open' },
+      { title: '打开文件夹...', hint: 'Ctrl+Shift+O', value: 'openFolder' },
+      { title: '保存', hint: 'Ctrl+S', value: 'save' },
+      { title: '另存为...', hint: 'Ctrl+Shift+S', value: 'saveAs' },
+      { title: '导出 PDF...', hint: 'Ctrl+Shift+E', value: 'exportPdf' },
+      { title: '导出 HTML...', hint: 'Ctrl+Shift+H', value: 'exportHtml' },
+      { title: '查找', hint: 'Ctrl+F', value: 'find' },
+      { title: '查找并替换', hint: 'Ctrl+H', value: 'replace' },
+      { title: '全目录（工作区）查找', hint: 'Ctrl+Alt+F', value: 'findInWorkspace' },
+      { title: '源码模式', hint: 'Ctrl+/', value: 'toggleSourceMode' },
+      { title: '切换侧边栏', hint: 'Ctrl+\\', value: 'toggleSidebar' },
+      { title: '切换主题', hint: 'Ctrl+Shift+L', value: 'toggleTheme' },
+      { title: '专注模式', hint: 'Ctrl+Shift+F', value: 'focusMode' },
+      { title: '撤销', hint: 'Ctrl+Z', value: 'undo' },
+      { title: '重做', hint: 'Ctrl+Y', value: 'redo' },
+      { title: '关闭标签页', hint: 'Ctrl+W', value: 'closeTab' },
+      { title: '在文件管理器中显示', value: 'reveal' },
+      { title: '快捷键说明', value: 'shortcuts' }
+    ];
+  }
+
+  async function openPalette(mode) {
+    if (state.find.open) closeFind();
+    state.palette.mode = mode;
+    state.palette.open = true;
+    state.palette.index = 0;
+    els.paletteOverlay.classList.remove('hidden');
+    els.paletteInput.value = '';
+    if (mode === 'files') {
+      els.paletteInput.placeholder = state.workspaceRoot
+        ? '搜索工作区文件...'
+        : '未打开文件夹，搜索最近文件...';
+      state.palette.items = [];
+      if (state.workspaceRoot) {
+        try {
+          const files = await window.api.listWorkspaceFiles(state.workspaceRoot);
+          state.palette.items = files.map(p => ({
+            title: basename(p),
+            hint: relativeToRoot(state.workspaceRoot, p) || p,
+            value: p
+          }));
+        } catch (_) {}
+      }
+      if (!state.palette.items.length) {
+        try {
+          const recent = await window.api.getRecent();
+          state.palette.items = recent.map(p => ({ title: basename(p), hint: dirname(p), value: p }));
+        } catch (_) {}
+      }
+    } else {
+      els.paletteInput.placeholder = '输入命令...';
+      state.palette.items = paletteCommands();
+    }
+    renderPalette();
+    els.paletteInput.focus();
+  }
+
+  function closePalette() {
+    state.palette.open = false;
+    els.paletteOverlay.classList.add('hidden');
+    els.editor.focus();
+  }
+
+  function renderPalette() {
+    const pal = state.palette;
+    const query = els.paletteInput.value.trim();
+    pal.filtered = pal.items
+      .map(item => ({ item, score: fuzzyScore(query, item.title + ' ' + (item.hint || '')) }))
+      .filter(entry => entry.score !== null)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 50)
+      .map(entry => entry.item);
+    if (pal.index >= pal.filtered.length) pal.index = Math.max(0, pal.filtered.length - 1);
+    if (!pal.filtered.length) {
+      els.paletteList.innerHTML = '<div class="palette-empty">' + (query ? '没有匹配结果' : '暂无可选项') + '</div>';
+      return;
+    }
+    els.paletteList.innerHTML = pal.filtered.map((item, i) =>
+      '<div class="palette-item' + (i === pal.index ? ' active' : '') + '" data-index="' + i + '">'
+      + '<span class="palette-item-title">' + esc(item.title) + '</span>'
+      + (item.shortcut ? '<span class="palette-item-shortcut">' + esc(item.shortcut) + '</span>' : '')
+      + (item.hint ? '<span class="palette-item-hint">' + esc(item.hint) + '</span>' : '')
+      + '</div>'
+    ).join('');
+    const active = els.paletteList.querySelector('.palette-item.active');
+    if (active) active.scrollIntoView({ block: 'nearest' });
+  }
+
+  function executePaletteItem(item) {
+    if (!item) return;
+    closePalette();
+    if (state.palette.mode === 'files') openFile(item.value);
+    else handleAction(item.value);
+  }
+
+  function movePaletteIndex(step) {
+    const pal = state.palette;
+    if (!pal.filtered.length) return;
+    pal.index = ((pal.index + step) % pal.filtered.length + pal.filtered.length) % pal.filtered.length;
+    renderPalette();
+  }
+
+  /* ---------- In-app text prompt (file tree create / rename) ---------- */
+
+  function promptText(title, value) {
+    return new Promise((resolve) => {
+      els.promptTitle.textContent = title;
+      els.promptInput.value = value || '';
+      els.promptOverlay.classList.remove('hidden');
+      els.promptInput.focus();
+      els.promptInput.select();
+      const finish = (result) => {
+        els.promptOverlay.classList.add('hidden');
+        els.promptInput.removeEventListener('keydown', onKey);
+        els.btnPromptOk.removeEventListener('click', onOk);
+        els.btnPromptCancel.removeEventListener('click', onCancel);
+        resolve(result);
+      };
+      const onOk = () => finish(els.promptInput.value);
+      const onCancel = () => finish(null);
+      const onKey = (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); onOk(); }
+        else if (e.key === 'Escape') { e.preventDefault(); onCancel(); }
+      };
+      els.promptInput.addEventListener('keydown', onKey);
+      els.btnPromptOk.addEventListener('click', onOk);
+      els.btnPromptCancel.addEventListener('click', onCancel);
+    });
+  }
+
+  /* ---------- File tree operations (new / rename / delete) ---------- */
+
+  function joinPath(dir, name) {
+    return String(dir).replace(/[\\/]+$/, '') + '/' + name;
+  }
+
+  function normPathKey(p) {
+    return String(p).replace(/\\/g, '/').toLowerCase();
+  }
+
+  /** Tabs pointing at `p` (or, for directories, any file below it). */
+  function tabsUnderPath(p) {
+    const key = normPathKey(p).replace(/\/+$/, '');
+    return state.tabs.filter(t => {
+      if (!t.filePath) return false;
+      const tk = normPathKey(t.filePath);
+      return tk === key || tk.startsWith(key + '/');
+    });
+  }
+
+  async function createTreeItem(dirPath, isDir) {
+    const name = await promptText(
+      isDir ? '新建文件夹（位于 ' + basename(dirPath) + '）' : '新建文件（位于 ' + basename(dirPath) + '）',
+      isDir ? '新建文件夹' : '未命名.md'
+    );
+    if (!name || !name.trim()) return;
+    try {
+      if (isDir) {
+        await window.api.createDir(dirPath, name.trim());
+        renderSaveState('已创建文件夹 ' + name.trim());
+      } else {
+        const created = await window.api.createFile(dirPath, name.trim());
+        renderSaveState('已创建 ' + name.trim());
+        await renderTree();
+        await openFile(created);
+        return;
+      }
+      await renderTree();
+    } catch (err) {
+      await window.api.notice({ title: '创建失败', message: String((err && err.message) || err), type: 'error' });
+    }
+  }
+
+  async function renameTreePath(targetPath) {
+    const isDir = normPathKey(targetPath) === normPathKey(state.workspaceRoot);
+    if (isDir) return;
+    const name = await promptText('重命名', basename(targetPath));
+    if (!name || !name.trim() || name.trim() === basename(targetPath)) return;
+    const newPath = joinPath(dirname(targetPath), name.trim());
+    const affected = tabsUnderPath(targetPath);
+    try {
+      await window.api.renamePath(targetPath, newPath);
+    } catch (err) {
+      await window.api.notice({ title: '重命名失败', message: String((err && err.message) || err), type: 'error' });
+      return;
+    }
+    for (const tab of affected) {
+      const oldPath = tab.filePath;
+      const updated = normPathKey(oldPath).replace(normPathKey(targetPath), newPath).replace(/^\/+/, '');
+      tab.filePath = updated;
+      window.api.unwatchFile(oldPath);
+      window.api.watchFile(updated);
+    }
+    if (state.workspaceRoot === targetPath) state.workspaceRoot = newPath;
+    renderTabs();
+    renderTitle();
+    renderStatus();
+    await renderTree();
+    renderSaveState('已重命名为 ' + name.trim());
+  }
+
+  async function trashTreePath(targetPath) {
+    const affected = tabsUnderPath(targetPath);
+    const label = basename(targetPath) + (affected.length ? ('（' + affected.length + ' 个标签页将关闭）') : '');
+    const ok = await window.api.ask({
+      title: '删除',
+      message: '确定将「' + label + '」移到回收站？',
+      confirmLabel: '删除',
+      cancelLabel: '取消'
+    });
+    if (!ok) return;
+    try {
+      const done = await window.api.trashPath(targetPath);
+      if (!done) throw new Error('系统拒绝移到回收站');
+    } catch (err) {
+      await window.api.notice({ title: '删除失败', message: String((err && err.message) || err), type: 'error' });
+      return;
+    }
+    for (const tab of affected) {
+      if (tab.filePath) window.api.unwatchFile(tab.filePath);
+      const index = state.tabs.indexOf(tab);
+      if (index !== -1) state.tabs.splice(index, 1);
+    }
+    state.externalChanges = state.externalChanges.filter(c => !affected.some(t => t.id === c.tabId));
+    if (!state.tabs.length) createTab(null, '');
+    const next = state.tabs[Math.min(0, state.tabs.length - 1)];
+    activateTab(next.id);
+    await renderTree();
+    renderSaveState('已移到回收站：' + basename(targetPath));
+  }
+
+  /* ---------- Export HTML ---------- */
+
+  const EXPORT_CSS = [
+    '@page{size:A4;margin:18mm 16mm}',
+    'body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;',
+    'font-size:15px;line-height:1.8;color:#24262b;margin:0;background:#fff}',
+    '.td-doc{max-width:800px;margin:0 auto;padding:40px 24px}',
+    'h1,h2,h3,h4,h5,h6{line-height:1.35;margin:1.4em 0 0.6em}',
+    'h1{font-size:2em;border-bottom:1px solid #e6e6e8;padding-bottom:8px}',
+    'h2{font-size:1.5em;border-bottom:1px solid #eee}',
+    'a{color:#2f7cf6;text-decoration:none}',
+    'pre{background:#f4f5f7;padding:12px 16px;border-radius:6px;overflow-x:auto;white-space:pre-wrap;page-break-inside:avoid}',
+    'pre code{font-family:Consolas,"JetBrains Mono","Courier New",monospace;font-size:13px;line-height:1.6}',
+    '.tok-keyword,.tok-literal{color:#a626a4;font-weight:600}.tok-string{color:#50a14f}',
+    '.tok-comment{color:#8a9199;font-style:italic}.tok-number,.tok-attr{color:#986801}',
+    '.tok-function,.tok-property{color:#4078f2}.tok-type,.tok-selector{color:#c18401}',
+    '.tok-tag{color:#e45649}.tok-operator{color:#383a42}',
+    '.code-ln{color:#b0b6bf;display:inline-block;width:2.4em;text-align:right;margin-right:12px;user-select:none}',
+    'table{width:100%;border-collapse:collapse;page-break-inside:avoid}',
+    'th,td{border:1px solid #d4d4d8;padding:6px 10px;text-align:left}',
+    'th{background:#f4f5f7}',
+    'blockquote{border-left:3px solid #d0d7e2;margin:1em 0;padding:2px 0 2px 14px;color:#5b606a}',
+    'img{max-width:100%}',
+    'hr{border:0;border-top:1px solid #e6e6e8;margin:2em 0}',
+    'sup[data-footnote-id]{font-size:0.75em;color:#2f7cf6}',
+    '.footnotes{font-size:0.9em;color:#5b606a}',
+    '@media print{.td-doc{max-width:none;padding:0}}'
+  ].join('');
+
+  function buildExportHtml(title, bodyHtml) {
+    return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8">'
+      + '<meta name="viewport" content="width=device-width, initial-scale=1.0">'
+      + '<title>' + esc(title) + '</title><style>' + EXPORT_CSS + '</style></head>'
+      + '<body><article class="td-doc">' + bodyHtml + '</article></body></html>';
+  }
+
+  async function exportHtml() {
+    const tab = activeTab();
+    if (!tab) return;
+    const title = tabTitle(tab);
+    const html = buildExportHtml(title, MD.renderDocumentHtml(currentContent()));
+    const base = tab.filePath ? tab.filePath.replace(/\.[^.\\/]+$/, '') : title;
+
+    if (isBrowserPreview) {
+      const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = title.replace(/\.(md|markdown|mdown|mkd|mdx|txt)$/i, '') + '.html';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+      return;
+    }
+
+    try {
+      const target = await window.api.saveAsDialog(base + '.html', [{ name: 'HTML 文档', extensions: ['html'] }]);
+      if (!target) return;
+      await window.api.writeFile(target, html);
+      renderSaveState('已导出 HTML：' + basename(target));
+    } catch (err) {
+      await window.api.notice({ title: '导出 HTML 失败', message: String((err && err.message) || err), type: 'error' });
+    }
   }
 
   /* ---------- Actions ---------- */
@@ -1425,6 +1954,10 @@
       case 'save': await saveTab(tab); break;
       case 'saveAs': await saveAsTab(tab); break;
       case 'exportPdf': await exportPdf(); break;
+      case 'exportHtml': await exportHtml(); break;
+      case 'quickOpen': openPalette('files'); break;
+      case 'commandPalette': openPalette('commands'); break;
+      case 'toggleSourceMode': toggleSourceMode(); break;
       case 'closeTab': await closeTab(tab); break;
       case 'reveal':
         if (tab && tab.filePath) await window.api.reveal(tab.filePath);
@@ -1478,10 +2011,65 @@
   $('btn-export-pdf').addEventListener('click', () => handleAction('exportPdf'));
   $('btn-theme').addEventListener('click', () => handleAction('toggleTheme'));
   $('btn-focus').addEventListener('click', () => handleAction('focusMode'));
+  $('btn-source').addEventListener('click', () => handleAction('toggleSourceMode'));
   $('btn-toggle-sidebar').addEventListener('click', () => handleAction('toggleSidebar'));
   $('btn-close-modal').addEventListener('click', () => els.shortcutsModal.classList.add('hidden'));
   els.shortcutsModal.addEventListener('click', (e) => {
     if (e.target === els.shortcutsModal) els.shortcutsModal.classList.add('hidden');
+  });
+
+  /* ---------- Source mode & palette events ---------- */
+
+  els.sourceEditor.addEventListener('input', onSourceInput);
+  els.sourceEditor.addEventListener('keydown', (e) => {
+    // Native textarea undo/redo handles history; keep Tab inserting spaces like the editor.
+    if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      e.preventDefault();
+      document.execCommand('insertText', false, '  ');
+    }
+  });
+  els.sourceEditor.addEventListener('blur', () => {
+    // Commit raw edits immediately on focus loss so saves/switches never miss them.
+    if (state.sourceMode) applySourceContent();
+  });
+
+  els.paletteInput.addEventListener('input', () => {
+    state.palette.index = 0;
+    renderPalette();
+  });
+  els.paletteInput.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); movePaletteIndex(1); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); movePaletteIndex(-1); }
+    else if (e.key === 'Enter') {
+      e.preventDefault();
+      executePaletteItem(state.palette.filtered[state.palette.index]);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      closePalette();
+    }
+  });
+  els.paletteList.addEventListener('click', (e) => {
+    const itemEl = e.target.closest('.palette-item');
+    if (!itemEl) return;
+    executePaletteItem(state.palette.filtered[Number(itemEl.dataset.index)]);
+  });
+  els.paletteList.addEventListener('mousemove', (e) => {
+    const itemEl = e.target.closest('.palette-item');
+    if (!itemEl) return;
+    const index = Number(itemEl.dataset.index);
+    if (index !== state.palette.index) {
+      state.palette.index = index;
+      renderPalette();
+    }
+  });
+  els.paletteOverlay.addEventListener('mousedown', (e) => {
+    if (e.target === els.paletteOverlay) closePalette();
+  });
+  els.promptOverlay.addEventListener('mousedown', (e) => {
+    if (e.target === els.promptOverlay) {
+      // Simulate cancel: the active prompt listeners resolve null on Escape via the input.
+      els.promptInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    }
   });
 
   $('btn-conflict-reload').addEventListener('click', () => resolveExternalChange('reload'));
@@ -1599,6 +2187,21 @@
       openFind(state.find.replaceMode, 'workspace');
       return;
     }
+    if (mod && e.shiftKey && e.key.toLowerCase() === 'p') {
+      e.preventDefault();
+      openPalette('commands');
+      return;
+    }
+    if (mod && !e.shiftKey && e.key.toLowerCase() === 'p') {
+      e.preventDefault();
+      openPalette('files');
+      return;
+    }
+    if (mod && !e.shiftKey && e.key === '/') {
+      e.preventDefault();
+      toggleSourceMode();
+      return;
+    }
     if (mod && !e.altKey) {
       const key = e.key.toLowerCase();
       if (key === 'f') { e.preventDefault(); openFind(false); return; }
@@ -1624,6 +2227,8 @@
       if (map[key]) { e.preventDefault(); handleAction(map[key]); }
     }
     if (e.key === 'Escape') {
+      if (state.palette.open) { e.preventDefault(); closePalette(); return; }
+      if (!els.promptOverlay.classList.contains('hidden')) return; // prompt handles its own Escape
       if (state.find.open) { e.preventDefault(); closeFind(); return; }
       els.shortcutsModal.classList.add('hidden');
       els.recentPopover.classList.add('hidden');
@@ -1656,6 +2261,7 @@
   /* ---------- Bootstrap ---------- */
   setTheme(state.theme);
   newTab();
+  restoreSession();
 
   if (isBrowserPreview) {
     const sample = [

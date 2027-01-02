@@ -60,6 +60,7 @@
           <button class="text-btn" id="btn-export-pdf" type="button" title="导出 PDF (Ctrl+Shift+E)">导出 PDF</button>
           <button class="icon-btn" id="btn-theme" type="button" title="切换明暗主题 (Ctrl+Shift+L)">◐</button>
           <button class="text-btn" id="btn-focus" type="button" title="专注模式 (Ctrl+Shift+F)">专注</button>
+          <button class="text-btn" id="btn-source" type="button" title="源码模式 (Ctrl+/)">源码</button>
         </div>
       </div>
 
@@ -94,6 +95,7 @@
 
       <div class="editor-wrap">
         <div id="editor" class="editor" contenteditable="true" spellcheck="false" aria-label="Markdown 编辑器"></div>
+        <textarea id="source-editor" class="source-editor hidden" spellcheck="false" autocomplete="off" aria-label="Markdown 源码"></textarea>
       </div>
 
       <footer class="statusbar">
@@ -116,6 +118,8 @@
         <div class="shortcut-row"><span>撤销 / 重做</span><kbd>Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z)</kbd></div>
         <div class="shortcut-row"><span>查找 / 查找并替换</span><kbd>Ctrl+F / Ctrl+H</kbd></div>
         <div class="shortcut-row"><span>全目录（工作区）搜索 / 切换范围</span><kbd>Ctrl+Alt+F（查找面板中的「全目录」按钮切换范围）</kbd></div>
+        <div class="shortcut-row"><span>快速打开 / 命令面板</span><kbd>Ctrl+P / Ctrl+Shift+P（↑↓ 选择、Enter 执行、Esc 关闭）</kbd></div>
+        <div class="shortcut-row"><span>源码模式</span><kbd>Ctrl+/（编辑原始 Markdown，退出时重新渲染）</kbd></div>
         <div class="shortcut-row"><span>加粗 / 斜体 / 行内代码 / 链接</span><kbd>Ctrl+B / I / E / K</kbd></div>
         <div class="shortcut-row"><span>选区包裹</span><kbd>选中文本后键入 * / ` / ~ / [ / (</kbd></div>
         <div class="shortcut-row"><span>代码块缩进 / 反缩进、继承缩进换行</span><kbd>Tab / Shift+Tab、Enter</kbd></div>
@@ -126,6 +130,24 @@
         <div class="shortcut-row"><span>输入 | 列标题 | 后回车，再输入 | --- | --- |</span><kbd>自动创建表格；Tab 跳转单元格</kbd></div>
         <div class="shortcut-row"><span>Ctrl + 点击链接</span><kbd>在浏览器中打开</kbd></div>
         <div class="shortcut-row"><span>Esc</span><kbd>退出专注模式 / 关闭弹层</kbd></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="palette-overlay hidden" id="palette-overlay">
+    <div class="palette">
+      <input type="text" id="palette-input" class="palette-input" spellcheck="false" autocomplete="off">
+      <div class="palette-list" id="palette-list"></div>
+    </div>
+  </div>
+
+  <div class="palette-overlay hidden" id="prompt-overlay">
+    <div class="palette prompt-palette">
+      <div class="palette-title" id="prompt-title">名称</div>
+      <input type="text" id="prompt-input" class="palette-input" spellcheck="false" autocomplete="off">
+      <div class="palette-actions">
+        <button class="text-btn prompt-primary" id="btn-prompt-ok" type="button">确定</button>
+        <button class="text-btn" id="btn-prompt-cancel" type="button">取消</button>
       </div>
     </div>
   </div>

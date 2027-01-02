@@ -7,12 +7,19 @@ const workspaceSearch = require('./workspace-search');
 
 let mainWindow = null;
 let recentFiles = [];
+let openedFileArg = null;
 
 const MARKDOWN_FILTERS = [
   { name: 'Markdown 文档', extensions: ['md', 'markdown', 'mdown', 'mkd', 'mdx'] },
   { name: '纯文本', extensions: ['txt'] },
   { name: '所有文件', extensions: ['*'] }
 ];
+
+const HTML_FILTERS = [{ name: 'HTML 文档', extensions: ['html'] }];
+
+function sessionStorePath() {
+  return path.join(app.getPath('userData'), 'session.json');
+}
 
 const IGNORED_DIRS = new Set([
   '.git', '.svn', '.hg', 'node_modules', '.vscode', '.idea',
@@ -221,7 +228,10 @@ function rebuildMenu() {
         { label: '保存', accelerator: 'CmdOrCtrl+S', click: () => sendToRenderer('menu:action', 'save') },
         { label: '另存为...', accelerator: 'CmdOrCtrl+Shift+S', click: () => sendToRenderer('menu:action', 'saveAs') },
         { label: '导出 PDF...', accelerator: 'CmdOrCtrl+Shift+E', click: () => sendToRenderer('menu:action', 'exportPdf') },
+        { label: '导出 HTML...', accelerator: 'CmdOrCtrl+Shift+H', click: () => sendToRenderer('menu:action', 'exportHtml') },
         { type: 'separator' },
+        { label: '快速打开...', accelerator: 'CmdOrCtrl+P', click: () => sendToRenderer('menu:action', 'quickOpen') },
+        { label: '命令面板...', accelerator: 'CmdOrCtrl+Shift+P', click: () => sendToRenderer('menu:action', 'commandPalette') },
         { label: '打开最近的文件', submenu: recentSubmenu },
         { type: 'separator' },
         { label: '在文件管理器中显示', click: () => sendToRenderer('menu:action', 'reveal') },
@@ -257,6 +267,7 @@ function rebuildMenu() {
         { label: '切换侧边栏', accelerator: 'CmdOrCtrl+\\', click: () => sendToRenderer('menu:action', 'toggleSidebar') },
         { label: '切换主题', accelerator: 'CmdOrCtrl+Shift+L', click: () => sendToRenderer('menu:action', 'toggleTheme') },
         { label: '专注模式', accelerator: 'CmdOrCtrl+Shift+F', click: () => sendToRenderer('menu:action', 'focusMode') },
+        { label: '源码模式', accelerator: 'CmdOrCtrl+/', click: () => sendToRenderer('menu:action', 'toggleSourceMode') },
         { type: 'separator' },
         { role: 'resetZoom', label: '重置缩放' },
         { role: 'zoomIn', label: '放大' },
@@ -280,6 +291,10 @@ function rebuildMenu() {
 }
 
 function createWindow() {
+  const initialFile = process.argv.slice(1).find(
+    arg => /\.(md|markdown|mdown|mkd|mdx|txt)$/i.test(arg) && fs.existsSync(arg)
+  );
+  openedFileArg = initialFile ? path.resolve(initialFile) : null;
   mainWindow = new BrowserWindow({
     width: 1320,
     height: 840,
@@ -308,9 +323,6 @@ function createWindow() {
 
   mainWindow.loadFile(path.join(__dirname, 'index.html'));
 
-  const initialFile = process.argv.slice(1).find(
-    arg => /\.(md|markdown|mdown|mkd|mdx|txt)$/i.test(arg) && fs.existsSync(arg)
-  );
   if (initialFile) {
     mainWindow.webContents.once('did-finish-load', () => {
       sendToRenderer('app:openPath', path.resolve(initialFile));
@@ -336,7 +348,7 @@ function registerIpc() {
     return result.canceled ? null : result.filePaths[0];
   });
 
-  ipcMain.handle('dialog:saveAs', async (_, { defaultPath }) => {
+  ipcMain.handle('dialog:saveAs', async (_, { defaultPath, filters }) => {
     const candidate = defaultPath || '未命名.md';
     const resolvedDefault = path.isAbsolute(candidate)
       ? candidate
@@ -344,7 +356,7 @@ function registerIpc() {
     const result = await dialog.showSaveDialog(mainWindow, {
       title: '另存为',
       defaultPath: resolvedDefault,
-      filters: MARKDOWN_FILTERS
+      filters: filters || MARKDOWN_FILTERS
     });
     return result.canceled ? null : result.filePath;
   });
@@ -388,6 +400,100 @@ function registerIpc() {
   });
 
   ipcMain.handle('file:exists', async (_, filePath) => fs.existsSync(filePath));
+
+  /* ---------- Session restore ---------- */
+
+  ipcMain.handle('session:get', async () => {
+    try {
+      const raw = await fs.promises.readFile(sessionStorePath(), 'utf8');
+      const parsed = JSON.parse(raw);
+      const tabs = Array.isArray(parsed && parsed.tabs)
+        ? parsed.tabs.filter(p => typeof p === 'string' && fs.existsSync(p))
+        : [];
+      return {
+        tabs,
+        active: typeof (parsed && parsed.active) === 'string' ? parsed.active : '',
+        // A file passed on the command line takes precedence over session restore.
+        skipRestore: !!openedFileArg
+      };
+    } catch (_) {
+      return { tabs: [], active: '', skipRestore: !!openedFileArg };
+    }
+  });
+
+  ipcMain.handle('session:save', (_, data) => {
+    try {
+      const tabs = Array.isArray(data && data.tabs) ? data.tabs.filter(p => typeof p === 'string').slice(0, 50) : [];
+      const payload = { tabs, active: typeof (data && data.active) === 'string' ? data.active : '' };
+      fs.mkdirSync(path.dirname(sessionStorePath()), { recursive: true });
+      fs.writeFileSync(sessionStorePath(), JSON.stringify(payload), 'utf8');
+    } catch (_) {
+      // Session state is non-critical; ignore persistence errors.
+    }
+    return true;
+  });
+
+  /* ---------- File tree operations ---------- */
+
+  function assertSafeName(name) {
+    if (!name || /[\\/]/.test(name) || name === '.' || name === '..') {
+      throw new Error('名称不能包含路径分隔符');
+    }
+  }
+
+  ipcMain.handle('fs:createFile', async (_, { dirPath, name }) => {
+    assertSafeName(name);
+    const resolved = path.resolve(path.resolve(dirPath), name);
+    if (fs.existsSync(resolved)) throw new Error('文件已存在：' + name);
+    await fs.promises.writeFile(resolved, '', 'utf8');
+    const stat = await fs.promises.stat(resolved);
+    touchWatchBaseline(resolved, stat.mtimeMs);
+    return resolved;
+  });
+
+  ipcMain.handle('fs:createDir', async (_, { dirPath, name }) => {
+    assertSafeName(name);
+    const resolved = path.resolve(path.resolve(dirPath), name);
+    if (fs.existsSync(resolved)) throw new Error('文件夹已存在：' + name);
+    await fs.promises.mkdir(resolved);
+    return resolved;
+  });
+
+  ipcMain.handle('fs:rename', async (_, { oldPath, newPath }) => {
+    const resolvedOld = path.resolve(oldPath);
+    const resolvedNew = path.resolve(newPath);
+    if (resolvedOld === resolvedNew) return resolvedNew;
+    if (fs.existsSync(resolvedNew)) throw new Error('目标已存在：' + path.basename(newPath));
+    await fs.promises.rename(resolvedOld, resolvedNew);
+    const stat = await fs.promises.stat(resolvedNew);
+    touchWatchBaseline(resolvedNew, stat.mtimeMs);
+    const entry = watchedFiles.get(resolvedOld);
+    if (entry) {
+      if (entry.timer) clearTimeout(entry.timer);
+      if (entry.watcher) { try { entry.watcher.close(); } catch (_) {} }
+      watchedFiles.delete(resolvedOld);
+      entry.filePath = resolvedNew;
+      entry.mtimeMs = stat.mtimeMs;
+      watchedFiles.set(resolvedNew, entry);
+      rearmWatcher(entry);
+    }
+    return resolvedNew;
+  });
+
+  ipcMain.handle('fs:trash', async (_, targetPath) => {
+    const resolved = path.resolve(targetPath);
+    if (!fs.existsSync(resolved)) return false;
+    const ok = await shell.trashItem(resolved);
+    if (ok) {
+      const entry = watchedFiles.get(resolved);
+      if (entry) {
+        if (entry.timer) clearTimeout(entry.timer);
+        if (entry.watcher) { try { entry.watcher.close(); } catch (_) {} }
+        watchedFiles.delete(resolved);
+      }
+    }
+    return ok;
+  });
 
   ipcMain.handle('watch:file', async (_, { filePath, mtimeMs }) => {
     if (!filePath) return null;
@@ -512,6 +618,11 @@ function registerIpc() {
   });
 
   /* ---------- Workspace (directory) search & replace ---------- */
+
+  ipcMain.handle('workspace:files', async (_, root) => {
+    if (!root || !fs.existsSync(root)) return [];
+    return workspaceSearch.collectFiles(root, workspaceSearch.DEFAULTS);
+  });
 
   ipcMain.handle('search:find', async (_, options) => {
     return workspaceSearch.searchDirectory(options || {});
